@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,17 +31,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.MeasurementEntity
+import com.miweight.ui.theme.washBackground
 
 @Composable
-fun HistoryScreen(onOpen: (Long) -> Unit, vm: HistoryViewModel = viewModel()) {
+fun HistoryScreen(onBack: () -> Unit, onOpen: (Long) -> Unit, vm: HistoryViewModel = viewModel()) {
     val history by vm.history.collectAsState()
     val context = LocalContext.current
     Column(
         Modifier
             .fillMaxSize()
+            .washBackground()
             .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp),
     ) {
+        PageBack(onBack)
         Row(
             Modifier
                 .fillMaxWidth()

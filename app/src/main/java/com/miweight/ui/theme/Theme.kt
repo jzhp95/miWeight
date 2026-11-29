@@ -15,6 +15,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.miweight.protocol.BmiBand
 
 object MiPalette {
     val Ink = Color(0xFF1B2A4A)
@@ -35,12 +36,14 @@ object MiPalette {
     val PageBottom = Color(0xFFFFF4E8)
     val Page = Color(0xFFEAF3FF)
 
-    fun bandColor(bmi: Double?): Color = when {
-        bmi == null -> Thin
-        bmi < 18.5 -> Thin
-        bmi < 24.0 -> Normal
-        bmi < 28.0 -> Over
-        else -> Obese
+    fun bandColor(bmi: Double?): Color = bmi?.let { bandColor(BmiBand.fromBmi(it)) } ?: Thin
+
+    internal fun bandColor(band: BmiBand): Color = when (band) {
+        BmiBand.Underweight -> Thin
+        BmiBand.Standard -> Normal
+        BmiBand.Overweight -> Over
+        BmiBand.Obesity -> Obese
+        BmiBand.SevereObesity -> Color(0xFF9F1239)
     }
 }
 

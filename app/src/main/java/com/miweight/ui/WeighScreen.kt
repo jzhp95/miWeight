@@ -175,11 +175,11 @@ fun WeighScreen(
                     .fillMaxWidth()
                     .padding(bottom = 18.dp)
                     .height(54.dp)
-                    .background(accent, RoundedCornerShape(27.dp))
+                    .background(MiPalette.Track, RoundedCornerShape(27.dp))
                     .clickable { vm.dismissWeigh() },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("完成", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text("完成", color = MiPalette.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -254,7 +254,7 @@ private fun DeltaLine(delta: Double, period: String) {
     val text = when {
         down -> "比上次$period  −${abs(delta).digits(2)}"
         up -> "比上次$period  +${delta.digits(2)}"
-        else -> "和上次$period一样"
+        else -> "和上次${period}一样"
     }
     Text(
         text,

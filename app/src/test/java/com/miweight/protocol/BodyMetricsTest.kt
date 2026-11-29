@@ -1,5 +1,6 @@
 package com.miweight.protocol
 
+import com.miweight.ui.theme.MiPalette
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -29,6 +30,13 @@ class BodyMetricsTest {
         assertEquals(21.25, result.proteinPercent!!, 0.05)
         assertEquals(26, result.metabolicAge)
         assertEquals("标准", result.bodyType)
+    }
+
+    @Test
+    fun bmi24Point5UsesTheSameCategoryColorAsOtherStandardResults() {
+        val result = BodyMetrics.compute(Sex.MALE, 30, 200.0, 98.0, impedance = null)!!
+        assertEquals("标准", result.bmiLabel)
+        assertEquals(MiPalette.Normal, MiPalette.bandColor(result.bmi))
     }
 
     @Test

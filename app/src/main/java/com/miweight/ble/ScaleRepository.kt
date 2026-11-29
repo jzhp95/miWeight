@@ -16,11 +16,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.miweight.data.MeasurementDao
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.MeasurementMapper
 import com.miweight.data.ProfileStore
+import com.miweight.data.UserProfile
 import com.miweight.data.csvHeader
 import com.miweight.data.csvRow
 import com.miweight.protocol.BodyComposition
@@ -34,6 +36,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +52,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class ListenStatus(
     val listening: Boolean = false,
@@ -102,7 +108,8 @@ class ScaleRepository(
     private val dao: MeasurementDao,
     private val profileStore: ProfileStore,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val metricsLock = Mutex()
     private val main = Handler(Looper.getMainLooper())
     private val events = Channel<Event>(Channel.UNLIMITED)
     private val devices = LinkedHashMap<String, ScaleDevice>()
@@ -133,13 +140,14 @@ class ScaleRepository(
     private var listenRequested = false
     private var syncing = false
     private var savedDuringSync = 0
+    private var historySaveFailed = false
     private var scanCallback: ScanCallback? = null
     private var session: ScaleSession? = null
     private var restartJob: Job? = null
+    private var deviceExpiryJob: Job? = null
     private var pendingJob: Job? = null
     private var pendingWeightOnly: PendingFrame? = null
-    private var held: LiveReading? = null
-    private var heldAt: Long = 0
+    private var completedWeighing: CompletedWeighing? = null
     private var sessionToken = 0
     private var ignoreUntilOff = false
     private var watchdog: Job? = null
@@ -160,7 +168,7 @@ class ScaleRepository(
         override fun onFrame(frame: ScaleFrame, source: String) {
             val address = sessionAddress ?: return
             val known = devices[address]
-            val device = known ?: ScaleDevice(address, "小米体脂秤", 0, System.currentTimeMillis())
+            val device = known ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
             events.trySend(Event.Frame(frame, source, device))
         }
 
@@ -170,6 +178,10 @@ class ScaleRepository(
 
         override fun onProgress(message: String) {
             events.trySend(Event.Progress(message))
+        }
+
+        override fun onHistoryReady(onStored: (Boolean) -> Unit) {
+            events.trySend(Event.HistoryReady(onStored))
         }
 
         override fun onFinished(message: String) {
@@ -187,9 +199,14 @@ class ScaleRepository(
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
                 val on = bluetoothAdapter()?.isEnabled == true
                 if (!on) {
-                    main.post { stopScanInternal() }
+                    main.post {
+                        stopScanInternal()
+                        devices.clear()
+                        publishNearbyDevices()
+                    }
                 } else if (listenRequested) {
                     ensureScan()
                 }
@@ -197,7 +214,8 @@ class ScaleRepository(
             }
         }
         if (Build.VERSION.SDK_INT >= 33) {
-            app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // The Bluetooth framework broadcasts from a privileged UID outside the system process.
+            app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             app.registerReceiver(receiver, filter)
         }
@@ -206,7 +224,10 @@ class ScaleRepository(
             for (event in events) {
                 try {
                     handle(event)
-                } catch (error: Throwable) {
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (event is Event.Frame && event.source == MeasureSource.HISTORY) historySaveFailed = true
                     appendLog("处理失败：${error.message ?: error.javaClass.simpleName}")
                 }
             }
@@ -217,36 +238,58 @@ class ScaleRepository(
 
     suspend fun delete(id: Long) = dao.delete(id)
 
-    suspend fun recomputeAll(): Int {
-        val profile = profileStore.profile.first()
-        val rows = dao.allChronological()
-        if (rows.isEmpty()) return 0
-        dao.update(rows.map { MeasurementMapper.applyMetrics(it, profile) })
-        return rows.size
+    suspend fun saveProfile(profile: UserProfile) {
+        metricsLock.withLock {
+            profileStore.save(profile)
+            refreshMetricsIfNeeded()
+        }
     }
 
-    suspend fun exportCsv(): File {
+    private suspend fun refreshMetricsIfNeeded(): UserProfile {
+        val profile = profileStore.profile.first()
+        if (profileStore.needsRecalculation.first()) {
+            val rows = dao.allChronological()
+            if (rows.isNotEmpty()) {
+                val updated = withContext(Dispatchers.Default) {
+                    rows.map { MeasurementMapper.applyMetrics(it, profile) }
+                }
+                dao.update(updated)
+            }
+            profileStore.finishRecalculation()
+        }
+        return profile
+    }
+
+    suspend fun exportCsv(): File = withContext(Dispatchers.IO) {
         val rows = dao.allChronological()
         val dir = File(app.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "miweight.csv")
-        file.writeText(
-            buildString {
-                append('\uFEFF')
-                append(csvHeader())
-                append('\n')
-                rows.forEach {
-                    append(it.csvRow())
-                    append('\n')
-                }
-            },
-            Charsets.UTF_8,
-        )
-        return file
+        val file = File.createTempFile("miweight-", ".csv", dir)
+        try {
+            file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.append('\uFEFF')
+                writer.appendLine(csvHeader())
+                rows.forEach { writer.appendLine(it.csvRow()) }
+            }
+            file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
     }
 
     fun onAppForeground() {
         inForeground = true
+        publishNearbyDevices()
         startListening()
+        scope.launch {
+            try {
+                metricsLock.withLock { refreshMetricsIfNeeded() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("历史指标更新失败：${error.message.orEmpty()}")
+            }
+        }
     }
 
     fun onAppBackground() {
@@ -289,15 +332,21 @@ class ScaleRepository(
             _sync.value = SyncStatus(false, "没有蓝牙连接权限")
             return
         }
+        publishNearbyDevices()
+        val known = devices[address]
+        if (known == null) {
+            _sync.value = SyncStatus(false, "秤已离线，请轻踩秤面唤醒后重试")
+            return
+        }
         syncing = true
         savedDuringSync = 0
+        historySaveFailed = false
         sessionAddress = address
         restartJob?.cancel()
         main.post { stopScanInternal() }
-        val known = devices[address]
-        _sync.value = SyncStatus(true, "正在连接 ${known?.name ?: "体脂秤"}")
+        _sync.value = SyncStatus(true, "正在连接 ${known.name}")
         val remote = adapter.getRemoteDevice(address)
-        session = ScaleSession(app, remote, known?.name ?: "体脂秤", sessionListener).also { it.start() }
+        session = ScaleSession(app, remote, known.name, sessionListener).also { it.start() }
     }
 
     fun cancelSync() {
@@ -324,6 +373,10 @@ class ScaleRepository(
                 accept(frame, MeasureSource.BROADCAST, event.device)
             }
             is Event.Frame -> accept(event.frame, event.source, event.device)
+            is Event.WeightTimeout -> {
+                if (pendingWeightOnly === event.pending) finishPending(event.pending)
+            }
+            is Event.HistoryReady -> event.onStored(!historySaveFailed)
             is Event.Info -> _info.value = event.info
             is Event.Progress -> _sync.value = SyncStatus(true, event.message)
             is Event.Log -> appendLog(event.message)
@@ -332,76 +385,83 @@ class ScaleRepository(
     }
 
     private suspend fun accept(frame: ScaleFrame, source: String, device: ScaleDevice) {
-        if (source == MeasureSource.HISTORY && !frame.shouldPersist(fromHistory = true)) return
-        if (_session.value?.phase == WeighPhase.Done && source != MeasureSource.HISTORY) return
         val receivedAt = System.currentTimeMillis()
-        if (frame.removed || frame.weightKg < 1.0) {
-            if (pendingWeightOnly != null) return
-            ignoreUntilOff = false
-            ignoreJob?.cancel()
-            pendingJob?.cancel()
-            pendingWeightOnly = null
-            watchdog?.cancel()
-            _session.value = null
-            val finished = held
-            if (finished != null) _live.value = finished.copy(steppedOff = true)
+        val fromHistory = source == MeasureSource.HISTORY
+        val persist = frame.shouldPersist(fromHistory)
+        if (fromHistory) {
+            if (persist) {
+                storeFrame(frame, source, device, receivedAt, hold = false)
+            } else {
+                historySaveFailed = true
+            }
             return
         }
+
         val showLive = frame.measuredAtMillis?.let { receivedAt - it < 3 * 60_000 } ?: true
-        if (ignoreUntilOff && source != MeasureSource.HISTORY) {
+        if (!showLive) {
+            if (persist && frame.impedance != null) storeFrame(frame, source, device, receivedAt, hold = false)
+            return
+        }
+
+        if (frame.removed || frame.weightKg < 1.0) {
+            pendingWeightOnly?.takeIf { it.device.address == device.address }?.let { finishPending(it) }
+            if (completedWeighing?.stepOff(device.address, SystemClock.elapsedRealtime()) == true) {
+                _live.update { reading -> reading?.copy(steppedOff = true) }
+            }
+            ignoreUntilOff = false
+            ignoreJob?.cancel()
+            if (_session.value?.phase == WeighPhase.Live && pendingWeightOnly == null) {
+                watchdog?.cancel()
+                _session.value = null
+            }
+            return
+        }
+
+        if (ignoreUntilOff) {
             armIgnore()
             return
         }
-        val trackSession = showLive && source != MeasureSource.HISTORY
-        if (!frame.shouldPersist(source == MeasureSource.HISTORY)) {
-            val pending = pendingWeightOnly
-            if (pending != null && kotlin.math.abs(frame.weightKg - pending.frame.weightKg) < 2.0) return
-            val finished = held
-            val sameReading = finished != null &&
-                receivedAt - heldAt < 45_000 &&
-                kotlin.math.abs(frame.weightKg - finished.weightKg) < 2.0
-            if (sameReading) return
-            held = null
-            pendingJob?.cancel()
-            pendingWeightOnly = null
-            if (showLive) {
-                _live.value = liveFrom(frame, device, source, saved = false, duplicate = false, metrics = null)
-            }
-            if (trackSession) publishSession(frame, waitingForImpedance = false)
-            return
+        if (completedWeighing?.continues(device.address, frame, SystemClock.elapsedRealtime()) == true) return
+        completedWeighing = null
+
+        val pending = pendingWeightOnly
+        if (pending?.device?.address == device.address) {
+            if (!persist && kotlin.math.abs(frame.weightKg - pending.frame.weightKg) < 2.0) return
+            if (persist && frame.impedance == null && frame.weightRaw == pending.frame.weightRaw && frame.unit == pending.frame.unit) return
         }
-        val finished = held
-        if (frame.impedance == null && source != MeasureSource.HISTORY) {
-            if (finished?.impedance != null && kotlin.math.abs(frame.weightKg - finished.weightKg) < 0.4) return
-            if (!trackSession) return
-            pendingWeightOnly = PendingFrame(frame, source, device, receivedAt)
-            if (showLive) {
-                _live.value = liveFrom(
-                    frame, device, source,
-                    saved = false,
-                    duplicate = false,
-                    metrics = null,
-                    waitingForImpedance = true,
-                )
-            }
-            publishSession(frame, waitingForImpedance = true)
-            pendingJob?.cancel()
-            pendingJob = scope.launch {
-                delay(3_000)
-                val pending = pendingWeightOnly ?: return@launch
-                pendingWeightOnly = null
-                val finished = held
-                if (finished?.impedance != null && kotlin.math.abs(pending.frame.weightKg - finished.weightKg) < 0.4) {
-                    return@launch
-                }
-                storeFrame(pending.frame, pending.source, pending.device, pending.receivedAt, hold = true)
-            }
-            return
-        }
-        if (source != MeasureSource.HISTORY && ignoreUntilOff) return
         pendingJob?.cancel()
         pendingWeightOnly = null
-        storeFrame(frame, source, device, receivedAt, hold = showLive)
+
+        if (!persist) {
+            _live.value = liveFrom(frame, device, source, saved = false, duplicate = false, metrics = null)
+            publishSession(frame, waitingForImpedance = false)
+            return
+        }
+        if (frame.impedance != null) {
+            storeFrame(frame, source, device, receivedAt, hold = true)
+            return
+        }
+
+        val waiting = PendingFrame(frame, source, device, receivedAt)
+        pendingWeightOnly = waiting
+        _live.value = liveFrom(
+            frame, device, source,
+            saved = false,
+            duplicate = false,
+            metrics = null,
+            waitingForImpedance = true,
+        )
+        publishSession(frame, waitingForImpedance = true)
+        pendingJob = scope.launch {
+            delay(3_000)
+            events.trySend(Event.WeightTimeout(waiting))
+        }
+    }
+
+    private suspend fun finishPending(pending: PendingFrame) {
+        pendingJob?.cancel()
+        pendingWeightOnly = null
+        storeFrame(pending.frame, pending.source, pending.device, pending.receivedAt, hold = true)
     }
 
     private suspend fun storeFrame(
@@ -411,60 +471,51 @@ class ScaleRepository(
         receivedAt: Long,
         hold: Boolean,
     ) {
-        val profile = profileStore.profile.first()
-        val measuredAt = frame.measuredAtMillis ?: receivedAt
-        val metrics = metricsFor(profile, measuredAt, frame.weightKg, frame.impedance)
-        val entity = MeasurementMapper.toEntity(
-            frame = frame,
-            profile = profile,
-            source = source,
-            deviceAddress = device.address,
-            deviceName = device.name,
-            rssi = device.rssi,
-            receivedAt = receivedAt,
-        )
-        val id = dao.insert(entity)
+        val (profile, entity, id) = metricsLock.withLock {
+            val profile = refreshMetricsIfNeeded()
+            val entity = MeasurementMapper.toEntity(
+                frame = frame,
+                profile = profile,
+                source = source,
+                deviceAddress = device.address,
+                deviceName = device.name,
+                rssi = device.rssi,
+                receivedAt = receivedAt,
+            )
+            Triple(profile, entity, dao.insert(entity))
+        }
         val saved = id > 0
-        if (saved && syncing) savedDuringSync += 1
+        if (saved && syncing && source == MeasureSource.HISTORY) savedDuringSync += 1
         if (saved) {
             val impedanceText = frame.impedance?.let { "，阻抗 $it Ω" }.orEmpty()
             appendLog("已保存 ${String.format(Locale.getDefault(), "%.2f", entity.weightKg)} kg$impedanceText（$source）")
             _saved.tryEmit(SavedMeasurement(id, entity.weightKg))
         }
         if (!hold) return
-        val finished = held
-        if (frame.impedance == null && finished?.impedance != null &&
-            kotlin.math.abs(frame.weightKg - finished.weightKg) < 0.4
-        ) {
-            return
-        }
-        val reading = liveFrom(frame, device, source, saved, duplicate = !saved, metrics = metrics)
-        if (frame.impedance != null || source == MeasureSource.HISTORY) {
-            held = reading
-            heldAt = System.currentTimeMillis()
-        }
-        _live.value = reading
-        if (hold && source != MeasureSource.HISTORY) {
-            watchdog?.cancel()
-            val token = _session.value?.token ?: nextSessionToken()
-            _session.value = WeighSession(
-                phase = WeighPhase.Done,
-                weightKg = frame.weightKg,
-                stable = true,
-                waitingForImpedance = false,
-                impedance = frame.impedance,
-                metrics = metrics,
-                savedId = id.takeIf { it > 0 },
-                duplicate = !saved,
-                token = token,
-            )
-        }
+        completedWeighing = CompletedWeighing(
+            device.address, frame.weightKg, SystemClock.elapsedRealtime(), frame.measuredAtMillis,
+        )
+        if (ignoreUntilOff) return
+
+        val metrics = metricsFor(profile, entity.measuredAt, frame.weightKg, frame.impedance)
+        _live.value = liveFrom(frame, device, source, saved, duplicate = !saved, metrics = metrics)
+        watchdog?.cancel()
+        val token = _session.value?.takeIf { it.phase == WeighPhase.Live }?.token ?: nextSessionToken()
+        _session.value = WeighSession(
+            phase = WeighPhase.Done,
+            weightKg = frame.weightKg,
+            stable = true,
+            waitingForImpedance = false,
+            impedance = frame.impedance,
+            metrics = metrics,
+            savedId = id.takeIf { it > 0 },
+            duplicate = !saved,
+            token = token,
+        )
     }
 
     private fun publishSession(frame: ScaleFrame, waitingForImpedance: Boolean) {
-        if (_session.value?.phase == WeighPhase.Done) return
-        val current = _session.value
-        val token = if (current == null) nextSessionToken() else current.token
+        val token = _session.value?.takeIf { it.phase == WeighPhase.Live }?.token ?: nextSessionToken()
         _session.value = WeighSession(
             phase = WeighPhase.Live,
             weightKg = frame.weightKg,
@@ -504,7 +555,7 @@ class ScaleRepository(
     }
 
     private fun metricsFor(
-        profile: com.miweight.data.UserProfile,
+        profile: UserProfile,
         measuredAt: Long,
         weightKg: Double,
         impedance: Int?,
@@ -650,7 +701,7 @@ class ScaleRepository(
             address = result.device.address,
             name = if (name.isNullOrBlank()) "小米体脂秤" else name,
             rssi = result.rssi,
-            lastSeen = System.currentTimeMillis(),
+            lastSeenElapsedMs = SystemClock.elapsedRealtime(),
         )
         events.trySend(Event.Seen(device, payload?.let(ScaleParser::parseV2)))
     }
@@ -664,14 +715,27 @@ class ScaleRepository(
     }
 
     private fun remember(device: ScaleDevice) {
-        val now = System.currentTimeMillis()
+        if (!_status.value.bluetoothOn) return
         devices[device.address] = device
-        val fresh = devices.values
-            .filter { now - it.lastSeen < 25_000 }
-            .sortedByDescending { it.rssi }
-        devices.clear()
-        fresh.forEach { devices[it.address] = it }
-        _deviceList.value = fresh
+        publishNearbyDevices()
+    }
+
+    private fun publishNearbyDevices() {
+        val now = SystemClock.elapsedRealtime()
+        devices.values.removeAll { now - it.lastSeenElapsedMs >= DEVICE_EXPIRY_MS }
+        _deviceList.value = devices.values.sortedByDescending { it.rssi }
+
+        val oldest = devices.values.minOfOrNull { it.lastSeenElapsedMs }
+        if (oldest == null) {
+            deviceExpiryJob?.cancel()
+            deviceExpiryJob = null
+        } else if (deviceExpiryJob == null) {
+            deviceExpiryJob = scope.launch {
+                delay(oldest + DEVICE_EXPIRY_MS - now)
+                deviceExpiryJob = null
+                publishNearbyDevices()
+            }
+        }
     }
 
     private fun appendLog(message: String) {
@@ -705,13 +769,16 @@ class ScaleRepository(
     private sealed interface Event {
         data class Seen(val device: ScaleDevice, val frame: ScaleFrame?) : Event
         data class Frame(val frame: ScaleFrame, val source: String, val device: ScaleDevice) : Event
+        data class WeightTimeout(val pending: PendingFrame) : Event
         data class Info(val info: DeviceInfo) : Event
         data class Progress(val message: String) : Event
         data class Log(val message: String) : Event
+        data class HistoryReady(val onStored: (Boolean) -> Unit) : Event
         data class SyncEnded(val success: Boolean, val message: String) : Event
     }
 
     private companion object {
+        const val DEVICE_EXPIRY_MS = 25_000L
         fun scanSettings(legacyOnly: Boolean): ScanSettings {
             return ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)

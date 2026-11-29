@@ -14,6 +14,7 @@ import com.miweight.MiWeightApplication
 import com.miweight.data.UserProfile
 import com.miweight.protocol.Sex
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,7 +71,9 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(send, "导出记录"))
-            } catch (error: Throwable) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 message = error.message ?: "导出失败"
             }
         }
@@ -125,9 +128,14 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            store.save(UserProfile(chosenSex, height, chosenBirthday))
-            repository.recomputeAll()
-            onDone()
+            try {
+                repository.saveProfile(UserProfile(chosenSex, height, chosenBirthday))
+                onDone()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                message = "资料或历史指标更新失败，请重试"
+            }
         }
     }
 }

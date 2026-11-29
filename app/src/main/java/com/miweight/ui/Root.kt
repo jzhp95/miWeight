@@ -19,6 +19,7 @@ import androidx.navigation.navArgument
 private object Routes {
     const val TODAY = "today"
     const val WEIGH = "weigh"
+    const val HISTORY = "history"
     const val DETAIL = "detail/{id}"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
@@ -47,8 +48,15 @@ fun MiWeightRoot() {
         ) {
             composable(Routes.TODAY) {
                 MeasureScreen(
+                    onOpenHistory = { nav.navigate(Routes.HISTORY) },
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
+                )
+            }
+            composable(Routes.HISTORY) {
+                HistoryScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpen = { id -> nav.navigate("detail/$id") },
                 )
             }
             composable(Routes.WEIGH) {

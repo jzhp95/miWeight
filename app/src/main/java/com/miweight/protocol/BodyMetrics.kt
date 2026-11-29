@@ -35,6 +35,18 @@ data class BodyComposition(
     val bodyType: String?,
 )
 
+internal enum class BmiBand(val label: String, val upperExclusive: Double) {
+    Underweight("偏瘦", 18.5),
+    Standard("标准", 25.0),
+    Overweight("偏重", 28.0),
+    Obesity("肥胖", 32.0),
+    SevereObesity("重度肥胖", Double.POSITIVE_INFINITY);
+
+    companion object {
+        fun fromBmi(bmi: Double): BmiBand = entries.firstOrNull { bmi < it.upperExclusive } ?: SevereObesity
+    }
+}
+
 object BodyMetrics {
     private val bodyTypes = listOf(
         "肥胖",
@@ -87,7 +99,7 @@ object BodyMetrics {
         val fatMass = fat?.let { weightKg * it / 100.0 }
         return BodyComposition(
             bmi = bmi,
-            bmiLabel = bmiLabel(bmi),
+            bmiLabel = BmiBand.fromBmi(bmi).label,
             idealWeightKg = ideal,
             bmrKcal = bmr,
             visceralFat = visceral,
@@ -267,14 +279,6 @@ object BodyMetrics {
             else -> 1 + factor * 3
         }
         return bodyTypes.getOrElse(index) { "标准" }
-    }
-
-    private fun bmiLabel(bmi: Double): String = when {
-        bmi < 18.5 -> "偏瘦"
-        bmi < 25.0 -> "标准"
-        bmi < 28.0 -> "偏重"
-        bmi < 32.0 -> "肥胖"
-        else -> "重度肥胖"
     }
 
     private fun fatLabel(fat: Double, scale: DoubleArray): String = when {

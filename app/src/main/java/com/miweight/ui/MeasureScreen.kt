@@ -21,26 +21,34 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.MeasurementEntity
+import com.miweight.protocol.BmiBand
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.floatCard
 import com.miweight.ui.theme.washBackground
@@ -82,13 +91,14 @@ private enum class ChartKind { Weight, Fat }
 
 private data class Band(val label: String, val color: Color)
 
-private data class Dot(val id: Long, val at: Long, val value: Double, val color: Color)
+private data class Dot(val id: Long?, val at: Long, val value: Double, val color: Color)
 
 private val zone: ZoneId = ZoneId.systemDefault()
 private val fullDate: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
 @Composable
 fun MeasureScreen(
+    onOpenHistory: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenRecord: (Long) -> Unit,
     vm: MeasureViewModel = viewModel(),
@@ -151,9 +161,10 @@ fun MeasureScreen(
             .statusBarsPadding(),
     ) {
         Header(
+            onOpenHistory = onOpenHistory,
             onOpenProfile = onOpenProfile,
             syncing = sync.running,
-            canSync = nearest != null || sync.running,
+            canSync = sync.running || (canListen && nearest != null),
             onSync = {
                 if (sync.running) vm.cancelSync()
                 else nearest?.let { vm.sync(it.address) }
@@ -183,7 +194,15 @@ fun MeasureScreen(
                     },
                 )
             }
-            if (sync.running && sync.message.isNotBlank()) {
+            if (canListen && nearest == null && !sync.running) {
+                Text(
+                    "轻踩秤面唤醒后即可同步",
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                    color = MiPalette.Muted,
+                    fontSize = 13.sp,
+                )
+            }
+            if (sync.message.isNotBlank()) {
                 Text(
                     sync.message,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
@@ -259,13 +278,22 @@ private fun DayPartSwitch(selected: DayPart, onSelect: (DayPart) -> Unit) {
 }
 
 @Composable
-private fun Header(onOpenProfile: () -> Unit, syncing: Boolean, canSync: Boolean, onSync: () -> Unit) {
+private fun Header(
+    onOpenHistory: () -> Unit,
+    onOpenProfile: () -> Unit,
+    syncing: Boolean,
+    canSync: Boolean,
+    onSync: () -> Unit,
+) {
     Box(
         Modifier
             .fillMaxWidth()
             .height(52.dp)
             .padding(horizontal = 16.dp),
     ) {
+        Box(Modifier.align(Alignment.CenterStart)) {
+            HeaderIcon(Icons.Outlined.History, "历史记录", MiPalette.Thin, onOpenHistory)
+        }
         Text(
             "体重",
             modifier = Modifier.align(Alignment.Center),
@@ -492,14 +520,14 @@ private fun DeltaPill(delta: Double, period: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun Legend(modifier: Modifier = Modifier) {
+private fun Legend(modifier: Modifier = Modifier, fat: Boolean = false) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        listOf(
-            Band("偏瘦", MiPalette.Thin),
-            Band("正常", MiPalette.Normal),
-            Band("超重", MiPalette.Over),
-            Band("肥胖", MiPalette.Obese),
-        ).forEach { band ->
+        val bands = if (fat) {
+            listOf("偏低", "标准", "偏高", "过高").map { Band(it, fatColor(it)) }
+        } else {
+            BmiBand.entries.map { Band(it.label, MiPalette.bandColor(it)) }
+        }
+        bands.forEach { band ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
@@ -524,10 +552,10 @@ private fun BmiGauge(
     weight: Double?,
     modifier: Modifier = Modifier,
 ) {
-    val band = bmi?.let(::bandOf)
+    val band = bmi?.let(BmiBand::fromBmi)
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val glow = band?.color ?: MiPalette.Thin
+            val glow = band?.let { MiPalette.bandColor(it) } ?: MiPalette.Thin
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(glow.copy(alpha = 0.28f), glow.copy(alpha = 0f)),
@@ -542,8 +570,9 @@ private fun BmiGauge(
             val start = 135f
             val sweep = 270f
             val gap = 5f
-            val seg = (sweep - gap * 3) / 4f
-            val colors = listOf(MiPalette.Thin, MiPalette.Normal, MiPalette.Over, MiPalette.Obese)
+            val count = BmiBand.entries.size
+            val seg = (sweep - gap * (count - 1)) / count
+            val colors = BmiBand.entries.map { MiPalette.bandColor(it) }
             colors.forEachIndexed { index, color ->
                 drawArc(
                     color = color,
@@ -555,8 +584,8 @@ private fun BmiGauge(
                     style = Stroke(width = stroke, cap = StrokeCap.Butt),
                 )
             }
-            if (bmi != null) {
-                val angle = pointerAngle(bmi, start, seg, gap)
+            if (bmi != null && band != null) {
+                val angle = pointerAngle(bmi, band, start, seg, gap)
                 val radius = diameter / 2f
                 val center = Offset(topLeft.x + radius, topLeft.y + radius)
                 val tip = polar(center, angle, radius + stroke / 2f + 8.dp.toPx())
@@ -591,7 +620,7 @@ private fun BmiGauge(
             if (band != null) {
                 Text(
                     band.label,
-                    color = band.color,
+                    color = MiPalette.bandColor(band),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -611,9 +640,9 @@ private fun TrendBody(
     end: LocalDate,
     onOpen: (Long) -> Unit,
 ) {
+    var selectedMonth by rememberSaveable(kind, period, start.year) { mutableStateOf<Int?>(null) }
     val weightDots = items.map { item ->
-        val bmi = item.bmiValue()
-        Dot(item.id, item.measuredAt, item.weightKg, bmi?.let { bandOf(it).color } ?: MiPalette.ChartLine)
+        Dot(item.id, item.measuredAt, item.weightKg, MiPalette.bandColor(item.bmiValue()))
     }
     val fatDots = items.mapNotNull { item ->
         val fat = item.bodyFat ?: return@mapNotNull null
@@ -676,10 +705,24 @@ private fun TrendBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp),
-                onOpen = onOpen,
+                onPointSelected = { dot ->
+                    if (span == Span.Year) selectedMonth = dot.at.toLocalDate().monthValue
+                    else dot.id?.let(onOpen)
+                },
             )
         }
-        Legend(Modifier.padding(top = 8.dp))
+        if (span == Span.Year) {
+            if (dots.isNotEmpty()) {
+                Text(
+                    "点击月平均值查看该月记录",
+                    modifier = Modifier.padding(top = 8.dp),
+                    color = MiPalette.Muted,
+                    fontSize = 13.sp,
+                )
+            }
+        } else {
+            Legend(Modifier.padding(top = 8.dp), fat = kind == ChartKind.Fat)
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -688,6 +731,34 @@ private fun TrendBody(
         ) {
             KindButton("体重", kind == ChartKind.Weight, Modifier.weight(1f)) { onKind(ChartKind.Weight) }
             KindButton("体脂率", kind == ChartKind.Fat, Modifier.weight(1f)) { onKind(ChartKind.Fat) }
+        }
+    }
+    selectedMonth?.takeIf { span == Span.Year }?.let { month ->
+        val monthRecords = dots.filter { it.at.toLocalDate().monthValue == month }
+        if (monthRecords.isNotEmpty()) {
+            val unit = if (kind == ChartKind.Weight) "公斤" else "%"
+            AlertDialog(
+                onDismissRequest = { selectedMonth = null },
+                title = { Text("${start.year}年${month}月 · $period") },
+                text = {
+                    Column {
+                        Text("月平均 ${monthRecords.map { it.value }.average().digits(1)}$unit")
+                        LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                            items(monthRecords, key = { checkNotNull(it.id) }) { record ->
+                                ListItem(
+                                    headlineContent = { Text("${record.value.digits(1)}$unit") },
+                                    supportingContent = { Text(record.at.asDateTime()) },
+                                    modifier = Modifier.clickable {
+                                        selectedMonth = null
+                                        record.id?.let(onOpen)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { selectedMonth = null }) { Text("关闭") } },
+            )
         }
     }
 }
@@ -718,8 +789,9 @@ private fun TrendChart(
     end: LocalDate,
     span: Span,
     modifier: Modifier,
-    onOpen: (Long) -> Unit,
+    onPointSelected: (Dot) -> Unit,
 ) {
+    val currentOnPointSelected by rememberUpdatedState(onPointSelected)
     val minValue = dots.minOf { it.value }
     val maxValue = dots.maxOf { it.value }
     val (yMin, yMax) = axisRange(minValue, maxValue)
@@ -745,7 +817,7 @@ private fun TrendChart(
                                 val point = chartPoint(hit, width, height, yMin, yMax, start, end, span)
                                 val dx = point.x - tap.x
                                 val dy = point.y - tap.y
-                                if (dx * dx + dy * dy < 28.dp.toPx() * 28.dp.toPx()) onOpen(hit.id)
+                                if (dx * dx + dy * dy < 28.dp.toPx() * 28.dp.toPx()) currentOnPointSelected(hit)
                             }
                         }
                     },
@@ -844,13 +916,6 @@ private fun MeasurementEntity.bmiValue(): Double? {
     return weightKg / (meters * meters)
 }
 
-private fun bandOf(bmi: Double): Band = when {
-    bmi < 18.5 -> Band("偏瘦", MiPalette.Thin)
-    bmi < 24.0 -> Band("正常", MiPalette.Normal)
-    bmi < 28.0 -> Band("超重", MiPalette.Over)
-    else -> Band("肥胖", MiPalette.Obese)
-}
-
 private fun fatColor(label: String?): Color = when (label) {
     "偏低" -> MiPalette.Thin
     "标准" -> MiPalette.Normal
@@ -859,13 +924,11 @@ private fun fatColor(label: String?): Color = when (label) {
     else -> MiPalette.ChartLine
 }
 
-private fun pointerAngle(bmi: Double, start: Float, seg: Float, gap: Float): Float {
-    val (index, local) = when {
-        bmi < 18.5 -> 0 to ((bmi - 15.0) / 3.5).coerceIn(0.0, 1.0)
-        bmi < 24.0 -> 1 to ((bmi - 18.5) / 5.5).coerceIn(0.0, 1.0)
-        bmi < 28.0 -> 2 to ((bmi - 24.0) / 4.0).coerceIn(0.0, 1.0)
-        else -> 3 to ((bmi - 28.0) / 7.0).coerceIn(0.0, 1.0)
-    }
+private fun pointerAngle(bmi: Double, band: BmiBand, start: Float, seg: Float, gap: Float): Float {
+    val index = band.ordinal
+    val lower = BmiBand.entries.getOrNull(index - 1)?.upperExclusive ?: 15.0
+    val upper = band.upperExclusive.takeIf { it.isFinite() } ?: 40.0
+    val local = ((bmi - lower) / (upper - lower)).coerceIn(0.0, 1.0)
     return start + index * (seg + gap) + (local * seg).toFloat()
 }
 
@@ -944,10 +1007,10 @@ private fun monthly(dots: List<Dot>, year: Int): List<Dot> {
         .map { (month, group) ->
             val at = LocalDate.of(year, month, 15).atStartOfDay(zone).toInstant().toEpochMilli()
             Dot(
-                id = group.maxBy { it.at }.id,
+                id = null,
                 at = at,
                 value = group.map { it.value }.average(),
-                color = group.maxBy { it.at }.color,
+                color = MiPalette.ChartLine,
             )
         }
 }

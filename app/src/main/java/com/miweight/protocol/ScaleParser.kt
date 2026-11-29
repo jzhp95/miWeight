@@ -1,5 +1,6 @@
 package com.miweight.protocol
 
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
@@ -46,7 +47,7 @@ data class ScaleFrame(
         val timePart = if (timeValid) {
             "$year-$month-$day $hour:$minute:$second"
         } else {
-            "phone:${receivedAtMillis / 180_000}"
+            "phone:$receivedAtMillis"
         }
         return "$address|$timePart|$weightRaw|${impedance ?: -1}|${unit.name}"
     }
@@ -129,19 +130,16 @@ object ScaleParser {
     fun parseNotify(data: ByteArray): ScaleNotify {
         if (data.isEmpty()) return ScaleNotify.Ignored("空数据")
         if (data.size == 1 && (data[0].toInt() and 0xFF) == 0x03) return ScaleNotify.Stop
-        if (data.size >= 6 && (data[0].toInt() and 0xFF) == 0x01) {
-            val marker = u16(data, 2)
-            return if (marker == 0xFFFF || marker == 0x0000) {
-                ScaleNotify.Count(data[1].toInt() and 0xFF)
-            } else {
-                ScaleNotify.Ignored("控制应答")
-            }
-        }
         if (data.size % 13 == 0 && data.size >= 13 && looksLikeRepeatedV2(data)) {
             val frames = (0 until data.size step 13).mapNotNull {
                 parseV2(data.copyOfRange(it, it + 13))
             }
             if (frames.isNotEmpty()) return ScaleNotify.Records(frames)
+        }
+        if (data.size >= 6 && (data[0].toInt() and 0xFF) == 0x01) {
+            val marker = u16(data, 2)
+            if (marker == 0xFFFF || marker == 0x0000) return ScaleNotify.Count(data[1].toInt() and 0xFF)
+            if (data.size < 10) return ScaleNotify.Ignored("控制应答")
         }
         if (data.size >= 10) return ScaleNotify.Chunk(data.copyOf())
         return ScaleNotify.Ignored("长度 ${data.size}")
@@ -218,12 +216,9 @@ object ScaleParser {
             ScaleUnit.LB -> native * 0.45359237
             ScaleUnit.JIN -> native * 0.5
         }
-        val timeValid = year in 2017..2036 &&
-            month in 1..12 &&
-            day in 1..31 &&
-            hour in 0..23 &&
-            minute in 0..59 &&
-            second in 0..59
+        val timeValid = year in 2017..2036 && runCatching {
+            LocalDateTime.of(year, month, day, hour, minute, second)
+        }.isSuccess
         return ScaleFrame(
             control0 = control0,
             control1 = control1,

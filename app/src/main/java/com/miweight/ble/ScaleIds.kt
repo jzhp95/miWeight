@@ -54,7 +54,7 @@ data class ScaleDevice(
     val address: String,
     val name: String,
     val rssi: Int,
-    val lastSeen: Long,
+    val lastSeenElapsedMs: Long,
 )
 
 data class DeviceInfo(

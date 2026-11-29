@@ -86,9 +86,39 @@ class ScaleParserTest {
     }
 
     @Test
+    fun parsesMeasurementBeforeCheckingControlByte() {
+        val payload = byteArrayOf(0x01, 0x20, 0xE9.toByte(), 0x07, 1, 1, 0, 0, 0, 0, 0, 0x98.toByte(), 0x3A)
+        val notification = ScaleParser.parseNotify(payload)
+        assertTrue(notification is ScaleNotify.Records)
+        val frame = (notification as ScaleNotify.Records).frames.single()
+        assertEquals(ScaleUnit.LB, frame.unit)
+        assertEquals(150.0, frame.weightNative, 0.001)
+    }
+
+    @Test
+    fun rejectsImpossibleHistoryDate() {
+        val frame = ScaleParser.parseHistory10(
+            byteArrayOf(0x20, 0x70, 0x36, 0xE9.toByte(), 0x07, 2, 30, 8, 30, 12),
+        )!!
+        assertFalse(frame.timeValid)
+        assertNull(frame.measuredAtMillis)
+        assertFalse(frame.shouldPersist(fromHistory = true))
+    }
+
+    @Test
+    fun independentReadingsWithoutScaleTimeHaveDifferentKeys() {
+        val frame = ScaleParser.parseV2(
+            byteArrayOf(0x02, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x70, 0x36),
+        )!!
+        assertFalse(frame.dedupKey("scale", 185_000) == frame.dedupKey("scale", 245_000))
+    }
+
+    @Test
     fun parsesHistoryControlMessages() {
         val count = ScaleParser.parseNotify(byteArrayOf(0x01, 0x05, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x01))
         assertEquals(5, (count as ScaleNotify.Count).count)
+        val paddedCount = ScaleParser.parseNotify(byteArrayOf(0x01, 0x05, -1, -1, 0, 1, 0, 0, 0, 0))
+        assertEquals(5, (paddedCount as ScaleNotify.Count).count)
         assertTrue(ScaleParser.parseNotify(byteArrayOf(0x03)) is ScaleNotify.Stop)
         val magic = byteArrayOf(0x01, 0x96.toByte(), 0x8A.toByte(), 0xBD.toByte(), 0x62)
         assertTrue(ScaleParser.parseNotify(magic) is ScaleNotify.Ignored)
