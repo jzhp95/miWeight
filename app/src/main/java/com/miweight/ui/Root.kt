@@ -20,6 +20,7 @@ private object Routes {
     const val TODAY = "today"
     const val WEIGH = "weigh"
     const val HISTORY = "history"
+    const val MANUAL = "manual"
     const val DETAIL = "detail/{id}"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
@@ -32,7 +33,8 @@ fun MiWeightRoot() {
     val session by weighVm.weighSession.collectAsState()
 
     LaunchedEffect(session?.token) {
-        if (session != null && nav.currentDestination?.route != Routes.WEIGH) {
+        val route = nav.currentDestination?.route
+        if (session != null && route != Routes.WEIGH && route != Routes.MANUAL) {
             nav.navigate(Routes.WEIGH) { launchSingleTop = true }
         }
     }
@@ -56,7 +58,18 @@ fun MiWeightRoot() {
             composable(Routes.HISTORY) {
                 HistoryScreen(
                     onBack = { nav.popBackStack() },
+                    onAddManual = { nav.navigate(Routes.MANUAL) },
                     onOpen = { id -> nav.navigate("detail/$id") },
+                )
+            }
+            composable(Routes.MANUAL) {
+                ManualMeasurementScreen(
+                    onBack = { nav.popBackStack() },
+                    onSaved = { id ->
+                        nav.navigate("detail/$id") {
+                            popUpTo(Routes.MANUAL) { inclusive = true }
+                        }
+                    },
                 )
             }
             composable(Routes.WEIGH) {

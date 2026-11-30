@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.unitLabel
 import com.miweight.protocol.Sex
@@ -73,11 +74,12 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             Text("这条记录不存在", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return
         }
+        val manual = item.source == ManualMeasurement.SOURCE
         Row(
             Modifier.padding(top = 18.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            Text(item.weightKg.digits(1), fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
+            Text(item.weightKg.digits(if (manual) 2 else 1), fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
             Text(
                 "公斤",
                 modifier = Modifier.padding(start = 3.dp, bottom = 6.dp),
@@ -93,7 +95,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
         )
         Text(
             listOfNotNull(
-                if (item.scaleTimeValid) "时间来自称" else "时间来自手机",
+                if (manual) null else if (item.scaleTimeValid) "时间来自秤" else "时间来自手机",
                 item.source,
                 if (item.unit != "KG" && item.unit != "kg") "${item.weightNative.digits(2)} ${item.unitLabel()}" else null,
             ).joinToString("  ·  "),
@@ -102,32 +104,34 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             fontSize = 13.sp,
         )
         MetricList(item.detailRows())
-        Text(
-            if (showRaw) "收起原始数据" else "原始数据",
-            modifier = Modifier
-                .clickable { showRaw = !showRaw }
-                .padding(top = 22.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-        )
-        if (showRaw) {
+        if (!manual) {
             Text(
-                item.rawHex,
+                if (showRaw) "收起原始数据" else "原始数据",
                 modifier = Modifier
-                    .padding(top = 10.dp)
-                    .clickable {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard.setPrimaryClip(ClipData.newPlainText("scale", item.rawHex))
-                    },
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 13.sp,
-            )
-            Text(
-                "控制字 %02X %02X".format(item.control0, item.control1),
-                modifier = Modifier.padding(top = 4.dp),
+                    .clickable { showRaw = !showRaw }
+                    .padding(top = 22.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
             )
+            if (showRaw) {
+                Text(
+                    item.rawHex,
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .clickable {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard.setPrimaryClip(ClipData.newPlainText("scale", item.rawHex))
+                        },
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 13.sp,
+                )
+                Text(
+                    "控制字 %02X %02X".format(item.control0, item.control1),
+                    modifier = Modifier.padding(top = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
         }
         HorizontalDivider(
             modifier = Modifier.padding(top = 28.dp),

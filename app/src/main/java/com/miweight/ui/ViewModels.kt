@@ -11,9 +11,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.miweight.MiWeightApplication
+import com.miweight.data.ManualMeasurement
 import com.miweight.data.UserProfile
 import com.miweight.protocol.Sex
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,6 +79,44 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 throw error
             } catch (error: Exception) {
                 message = error.message ?: "导出失败"
+            }
+        }
+    }
+}
+
+class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
+    private val repository = (app as MiWeightApplication).repository
+
+    var saving by mutableStateOf(false)
+        private set
+    var savedId by mutableStateOf<Long?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    fun clearError() {
+        error = null
+    }
+
+    fun save(weight: String, measuredAt: LocalDateTime) {
+        if (saving || savedId != null) return
+        val entry = try {
+            ManualMeasurement.parse(weight, measuredAt, Instant.now(), ZoneId.systemDefault())
+        } catch (invalid: IllegalArgumentException) {
+            error = invalid.message
+            return
+        }
+        saving = true
+        error = null
+        viewModelScope.launch {
+            try {
+                savedId = repository.addManualMeasurement(entry)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "保存失败，请重试"
+            } finally {
+                saving = false
             }
         }
     }

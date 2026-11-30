@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,11 +31,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementEntity
 import com.miweight.ui.theme.washBackground
 
 @Composable
-fun HistoryScreen(onBack: () -> Unit, onOpen: (Long) -> Unit, vm: HistoryViewModel = viewModel()) {
+fun HistoryScreen(
+    onBack: () -> Unit,
+    onAddManual: () -> Unit,
+    onOpen: (Long) -> Unit,
+    vm: HistoryViewModel = viewModel(),
+) {
     val history by vm.history.collectAsState()
     val context = LocalContext.current
     Column(
@@ -53,6 +60,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpen: (Long) -> Unit, vm: HistoryViewMod
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("记录", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            TextButton(onClick = onAddManual) { Text("手动补录") }
             if (history.isNotEmpty()) {
                 Text(
                     "导出",
@@ -111,7 +119,8 @@ private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = M
 
 @Composable
 private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
-    val detail = item.bodyFat?.let { "体脂 ${it.digits(1)}%" }
+    val detail = item.source.takeIf { it == ManualMeasurement.SOURCE }
+        ?: item.bodyFat?.let { "体脂 ${it.digits(1)}%" }
         ?: item.impedance?.let { "阻抗 $it Ω" }
         ?: item.bmi?.let { "BMI ${it.digits(1)}" }
     Column(Modifier.clickable(onClick = onClick)) {

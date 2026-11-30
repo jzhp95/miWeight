@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementDao
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.MeasurementMapper
@@ -237,6 +238,13 @@ class ScaleRepository(
     fun observe(id: Long): Flow<MeasurementEntity?> = dao.observe(id)
 
     suspend fun delete(id: Long) = dao.delete(id)
+
+    internal suspend fun addManualMeasurement(entry: ManualMeasurement): Long = metricsLock.withLock {
+        val profile = refreshMetricsIfNeeded()
+        val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis())
+        val id = dao.insert(entity)
+        if (id > 0) id else checkNotNull(dao.findIdByDedupKey(entry.dedupKey))
+    }
 
     suspend fun saveProfile(profile: UserProfile) {
         metricsLock.withLock {

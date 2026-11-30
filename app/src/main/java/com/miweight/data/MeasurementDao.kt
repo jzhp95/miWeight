@@ -24,6 +24,9 @@ interface MeasurementDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(entity: MeasurementEntity): Long
 
+    @Query("SELECT id FROM measurements WHERE dedupKey = :dedupKey")
+    suspend fun findIdByDedupKey(dedupKey: String): Long?
+
     @Update
     suspend fun update(items: List<MeasurementEntity>)
 

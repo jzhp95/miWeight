@@ -9,19 +9,24 @@ import java.util.Locale
 private val fullTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
 fun MeasurementEntity.csvRow(): String {
+    val manual = source == ManualMeasurement.SOURCE
     val measured = Instant.ofEpochMilli(measuredAt).atZone(ZoneId.systemDefault()).format(fullTime)
     val recorded = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.systemDefault()).format(fullTime)
     return listOf(
         recorded,
         measured,
-        if (scaleTimeValid) "秤" else "手机",
+        when {
+            manual -> "手动"
+            scaleTimeValid -> "秤"
+            else -> "手机"
+        },
         source,
         deviceName,
         deviceAddress,
         num(weightKg),
         num(weightNative),
         unitLabel(),
-        weightRaw.toString(),
+        if (manual) "" else weightRaw.toString(),
         impedance?.toString() ?: "",
         num(bmi),
         bmiLabel.orEmpty(),
@@ -49,7 +54,7 @@ fun MeasurementEntity.csvRow(): String {
         num(heightCm),
         rssi?.toString() ?: "",
         rawHex,
-        "%02X %02X".format(control0, control1),
+        if (manual) "" else "%02X %02X".format(control0, control1),
     ).joinToString(",") { csv(it) }
 }
 

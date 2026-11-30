@@ -1,7 +1,9 @@
 package com.miweight.data
 
+import com.miweight.protocol.BmiBand
 import com.miweight.protocol.BodyMetrics
 import com.miweight.protocol.ScaleFrame
+import com.miweight.protocol.ScaleUnit
 import java.time.Instant
 import java.time.ZoneId
 
@@ -35,38 +37,54 @@ object MeasurementMapper {
                 control0 = frame.control0,
                 control1 = frame.control1,
                 rawHex = frame.rawHex,
-                sex = null,
-                ageYears = null,
-                heightCm = null,
-                bmi = null,
-                bmiLabel = null,
-                bodyFat = null,
-                bodyFatLabel = null,
-                fatMassKg = null,
-                fatVsIdealKg = null,
-                water = null,
-                waterLabel = null,
-                muscleKg = null,
-                musclePercent = null,
-                boneKg = null,
-                boneLabel = null,
-                lbmKg = null,
-                visceralFat = null,
-                visceralLabel = null,
-                bmr = null,
-                protein = null,
-                proteinLabel = null,
-                idealWeightKg = null,
-                metabolicAge = null,
-                bodyType = null,
             ),
             profile,
         )
     }
 
+    internal fun toManualEntity(
+        entry: ManualMeasurement,
+        profile: UserProfile,
+        recordedAt: Long,
+    ): MeasurementEntity = applyMetrics(
+        MeasurementEntity(
+            dedupKey = entry.dedupKey,
+            recordedAt = recordedAt,
+            measuredAt = entry.measuredAtMillis,
+            scaleTimeValid = false,
+            deviceAddress = "",
+            deviceName = "",
+            source = ManualMeasurement.SOURCE,
+            rssi = null,
+            weightKg = entry.weightKg,
+            weightNative = entry.weightKg,
+            weightRaw = 0,
+            unit = ScaleUnit.KG.name,
+            impedance = null,
+            stabilized = false,
+            control0 = 0,
+            control1 = 0,
+            rawHex = "",
+        ),
+        profile,
+    )
+
     fun applyMetrics(entity: MeasurementEntity, profile: UserProfile): MeasurementEntity {
         val date = Instant.ofEpochMilli(entity.measuredAt).atZone(ZoneId.systemDefault()).toLocalDate()
         val age = profile.ageOn(date)
+        if (entity.source == ManualMeasurement.SOURCE) {
+            val bmi = profile.heightCm?.takeIf { it > 0 }?.let { heightCm ->
+                val meters = heightCm / 100.0
+                entity.weightKg / (meters * meters)
+            }
+            return entity.copy(
+                sex = profile.sex?.name,
+                ageYears = age,
+                heightCm = profile.heightCm,
+                bmi = bmi,
+                bmiLabel = bmi?.let { BmiBand.fromBmi(it).label },
+            )
+        }
         val metrics = if (profile.sex != null && profile.heightCm != null && age != null) {
             BodyMetrics.compute(profile.sex, age, profile.heightCm, entity.weightKg, entity.impedance)
         } else {
