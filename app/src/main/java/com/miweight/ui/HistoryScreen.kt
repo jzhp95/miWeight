@@ -4,12 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementEntity
+import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.floatCard
 import com.miweight.ui.theme.washBackground
 
 @Composable
@@ -49,45 +50,42 @@ fun HistoryScreen(
             .fillMaxSize()
             .washBackground()
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp),
+            .navigationBarsPadding(),
     ) {
-        PageBack(onBack)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 18.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("记录", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+        PageHeader("历史记录", onBack) {
             TextButton(onClick = onAddManual) { Text("手动补录") }
-            if (history.isNotEmpty()) {
-                Text(
-                    "导出",
-                    modifier = Modifier.clickable { vm.export(context) },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                )
+            if (history.isNotEmpty()) TextButton(onClick = { vm.export(context) }) { Text("导出") }
+        }
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            vm.message?.let { message ->
+                item { Text(message, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
             }
-        }
-        vm.message?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
-        }
-        if (history.isEmpty()) {
-            Spacer(Modifier.height(48.dp))
-            Text("还没有记录", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp)
-            return
-        }
-        if (history.size >= 2) {
-            WeightChart(
-                history,
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .height(96.dp),
-            )
-        }
-        LazyColumn(Modifier.weight(1f)) {
+            if (history.isEmpty()) {
+                item { Text("还没有记录", Modifier.padding(24.dp), color = MiPalette.Muted) }
+            }
+            if (history.size >= 2) {
+                item {
+                    val recent = history.take(40)
+                    Column(Modifier.fillMaxWidth().floatCard().padding(18.dp)) {
+                        Text("最近 ${recent.size} 次称重", color = MiPalette.Muted, fontSize = 14.sp)
+                        Text(
+                            "${recent.minOf { it.weightKg }.digits(2)} – ${recent.maxOf { it.weightKg }.digits(2)} kg",
+                            fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        WeightChart(recent, Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 5.dp).height(84.dp))
+                        Row {
+                            Text(recent.last().measuredAt.asDateTime(), Modifier.weight(1f), fontSize = 12.sp, color = MiPalette.Muted)
+                            Text(recent.first().measuredAt.asDateTime(), fontSize = 12.sp, color = MiPalette.Muted)
+                        }
+                    }
+                }
+            }
+            if (history.isNotEmpty()) {
+                item {
+                    Text("全部记录  ·  ${history.size} 条", Modifier.padding(vertical = 16.dp, horizontal = 4.dp),
+                        fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+            }
             items(history, key = { it.id }) { item ->
                 HistoryRow(item, onClick = { onOpen(item.id) })
             }
@@ -97,8 +95,8 @@ fun HistoryScreen(
 
 @Composable
 private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = Modifier) {
-    val points = history.take(40).asReversed()
-    val color = MaterialTheme.colorScheme.onBackground
+    val points = history.asReversed()
+    val color = MiPalette.Selected
     val min = points.minOf { it.weightKg }
     val max = points.maxOf { it.weightKg }
     Canvas(modifier) {
@@ -109,11 +107,11 @@ private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = M
             val y = size.height - ((item.weightKg - min) / span * (size.height - 8f)).toFloat() - 4f
             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, color, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+        drawPath(path, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
         val last = points.last()
         val x = size.width
         val y = size.height - ((last.weightKg - min) / span * (size.height - 8f)).toFloat() - 4f
-        drawCircle(color, radius = 3.5f, center = Offset(x, y))
+        drawCircle(MiPalette.Apricot, radius = 4.dp.toPx(), center = Offset(x, y))
     }
 }
 
@@ -123,7 +121,7 @@ private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
         ?: item.bodyFat?.let { "体脂 ${it.digits(1)}%" }
         ?: item.impedance?.let { "阻抗 $it Ω" }
         ?: item.bmi?.let { "BMI ${it.digits(1)}" }
-    Column(Modifier.clickable(onClick = onClick)) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 4.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -131,7 +129,7 @@ private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(item.measuredAt.asDateTime(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Text(item.measuredAt.asDateTime(), color = MiPalette.Ink, fontSize = 15.sp)
                 if (detail != null) {
                     Text(
                         detail,
@@ -141,7 +139,7 @@ private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
                     )
                 }
             }
-            Text("${item.weightKg.digits(2)}", fontSize = 22.sp, fontWeight = FontWeight.Medium)
+            Text("${item.weightKg.digits(2)} kg", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
     }

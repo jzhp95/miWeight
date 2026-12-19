@@ -288,9 +288,18 @@ object BodyMetrics {
         else -> "过高"
     }
 
+    internal fun waterRange(sex: Sex) = if (sex == Sex.MALE) 55.0..65.1 else 45.0..60.1
+
+    internal fun fatRange(sex: Sex, age: Int): ClosedFloatingPointRange<Double> =
+        fatScale(sex, age).let { it[1]..it[2] }
+
+    internal fun muscleRange(sex: Sex, height: Double): ClosedFloatingPointRange<Double> =
+        muscleScale(sex, height).let { it[0]..it[1] }
+
     private fun waterLabel(sex: Sex, water: Double): String {
-        val low = if (sex == Sex.MALE) 55.0 else 45.0
-        val high = if (sex == Sex.MALE) 65.1 else 60.1
+        val range = waterRange(sex)
+        val low = range.start
+        val high = range.endInclusive
         return when {
             water < low -> "偏低"
             water <= high -> "标准"

@@ -76,12 +76,11 @@ fun ManualMeasurementScreen(
             .imePadding()
             .verticalScroll(rememberScrollState()),
     ) {
-        PageBack { if (canEdit) onBack() }
+        PageHeader("手动补录", onBack = { if (canEdit) onBack() })
         Column(
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("手动补录", style = MaterialTheme.typography.headlineMedium)
             OutlinedTextField(
                 value = weight,
                 onValueChange = {
@@ -98,8 +97,8 @@ fun ManualMeasurementScreen(
                 OutlinedButton(
                     onClick = { pickingDate = true },
                     enabled = canEdit,
-                    modifier = Modifier.weight(1f),
-                ) { Text(date.asBirthday()) }
+                    modifier = Modifier.weight(1.45f),
+                ) { Text(date.toString()) }
                 OutlinedButton(
                     onClick = { pickingTime = true },
                     enabled = canEdit,

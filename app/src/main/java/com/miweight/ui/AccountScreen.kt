@@ -1,0 +1,57 @@
+package com.miweight.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.miweight.ui.theme.MiPalette
+
+@Composable
+internal fun AccountScreen(
+    vm: MeasureViewModel,
+    count: Int,
+    onHistory: () -> Unit,
+    onProfile: () -> Unit,
+    onSettings: () -> Unit,
+    exportVm: HistoryViewModel = viewModel(),
+) {
+    val profile by vm.profile.collectAsState()
+    val context = LocalContext.current
+    val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
+        Text("我的", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(28.dp))
+        MenuLine(Icons.Outlined.Person, "身体资料", if (profile.complete) "" else "待完善", onProfile)
+        ScaleButton(vm, showLabel = true)
+        MenuLine(Icons.Outlined.History, "称重记录", "$count 条", onHistory)
+        MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.export(context) }
+        MenuLine(Icons.Outlined.Settings, "设置", "", onSettings)
+        exportVm.message?.let { Text(it, color = MiPalette.Obese) }
+        Text("轻衡  $version", Modifier.padding(top = 36.dp).align(Alignment.CenterHorizontally), color = MiPalette.Muted)
+    }
+}
+
+@Composable
+internal fun MenuLine(icon: ImageVector, title: String, note: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 19.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = MiPalette.Selected)
+        Text(title, Modifier.padding(horizontal = 12.dp), fontSize = 17.sp)
+        Spacer(Modifier.weight(1f))
+        Text(note, color = MiPalette.Muted, fontSize = 14.sp, maxLines = 1)
+        Icon(Icons.Outlined.ChevronRight, null, tint = MiPalette.Muted)
+    }
+    HorizontalDivider(color = MiPalette.Line)
+}

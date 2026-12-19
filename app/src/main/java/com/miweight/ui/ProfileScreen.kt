@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,6 +26,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +68,9 @@ fun ProfileScreen(
             .washBackground()
             .statusBarsPadding(),
     ) {
-        PageBack(onBack)
+        PageHeader("身体资料", onBack) {
+            TextButton(onClick = onOpenSettings) { Text("设置") }
+        }
         Column(
             Modifier
                 .weight(1f)
@@ -79,20 +80,6 @@ fun ProfileScreen(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 20.dp),
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("身体资料", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    "设置",
-                    modifier = Modifier.clickable(onClick = onOpenSettings),
-                    color = muted,
-                    fontSize = 15.sp,
-                )
-            }
             Text(
                 "用来把阻抗换算成体脂",
                 modifier = Modifier.padding(top = 6.dp, bottom = 28.dp),
@@ -163,7 +150,7 @@ fun ProfileScreen(
                     .height(52.dp),
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MiPalette.Thin,
+                    containerColor = MiPalette.Selected,
                     contentColor = Color.White,
                 ),
             ) {
@@ -192,17 +179,16 @@ fun ProfileScreen(
 }
 
 @Composable
-fun PageBack(onBack: () -> Unit) {
-    Box(
-        Modifier
-            .padding(start = 16.dp, top = 8.dp)
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(MiPalette.Track)
-            .clickable(onClick = onBack),
-        contentAlignment = Alignment.Center,
+internal fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp))
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+        Text(title, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        actions()
     }
 }
 
@@ -214,7 +200,7 @@ private fun SexHalf(label: String, selected: Boolean, modifier: Modifier = Modif
             .fillMaxWidth()
             .height(40.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) MiPalette.Thin else Color.Transparent)
+            .background(if (selected) MiPalette.Selected else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

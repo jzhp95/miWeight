@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import android.os.Handler
@@ -404,7 +405,7 @@ class ScaleSession(
 
     private fun write(current: BluetoothGatt, char: BluetoothGattCharacteristic, value: ByteArray): Boolean {
         return if (Build.VERSION.SDK_INT >= 33) {
-            current.writeCharacteristic(char, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == 0
+            current.writeCharacteristic(char, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
         } else {
             char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             char.value = value
@@ -421,7 +422,7 @@ class ScaleSession(
             BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
         }
         return if (Build.VERSION.SDK_INT >= 33) {
-            current.writeDescriptor(descriptor, payload) == 0
+            current.writeDescriptor(descriptor, payload) == BluetoothStatusCodes.SUCCESS
         } else {
             descriptor.value = payload
             current.writeDescriptor(descriptor)

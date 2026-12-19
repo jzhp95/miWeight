@@ -1,5 +1,6 @@
 package com.miweight.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -9,23 +10,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,16 +34,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.ble.WeighPhase
 import com.miweight.protocol.BodyComposition
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.floatCard
-import com.miweight.ui.theme.washBackground
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun WeighScreen(
@@ -66,7 +66,6 @@ fun WeighScreen(
     }
 
     val done = current?.phase == WeighPhase.Done
-    val accent = MiPalette.bandColor(current?.metrics?.bmi)
     val saved = current?.savedId?.let { id -> history.find { it.id == id } }
     val part = (saved?.measuredAt ?: System.currentTimeMillis()).dayPart()
     val prior = history.firstOrNull { it.id != saved?.id && it.measuredAt.dayPart() == part }
@@ -76,180 +75,113 @@ fun WeighScreen(
         null
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .washBackground()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!done && current != null) {
-                Text(
-                    "取消",
-                    modifier = Modifier.clickable { vm.dismissWeigh() },
-                    color = MiPalette.Muted,
-                    fontSize = 15.sp,
-                )
-            }
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val oldStatus = controller?.isAppearanceLightStatusBars
+        val oldNavigation = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (oldStatus != null) controller.isAppearanceLightStatusBars = oldStatus
+            if (oldNavigation != null) controller.isAppearanceLightNavigationBars = oldNavigation
         }
-        if (current == null) return@Column
-        Text(
-            when {
-                done -> "这次"
-                current.waitingForImpedance -> "站稳"
-                else -> "测量"
-            },
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-            color = accent,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 3.sp,
-        )
-        ReadingDial(
-            weight = current.weightKg,
-            moving = !done,
-            settling = current.waitingForImpedance,
-            accent = accent,
-            modifier = Modifier
-                .padding(top = 18.dp)
-                .size(286.dp)
-                .align(Alignment.CenterHorizontally),
-        )
-        Text(
-            when {
-                done && current.duplicate -> "和上一条一样"
-                done && current.impedance == null -> "只记下了体重"
-                current.waitingForImpedance -> "正在读取体脂"
-                done -> "可以下秤了"
-                else -> "走上秤，站稳"
-            },
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(top = 16.dp),
-            color = MiPalette.Ink,
-            fontSize = 16.sp,
-        )
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(top = 20.dp),
-        ) {
+    }
+    if (current == null) return
+    Column(
+        Modifier.fillMaxSize().background(MiPalette.Night).statusBarsPadding().navigationBarsPadding()
+            .padding(horizontal = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
+            IconButton(onClick = vm::dismissWeigh, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.Outlined.Close, "关闭", tint = Color.White)
+            }
+            Text(if (done) "称重完成" else "正在称重", color = Color.White, fontSize = 21.sp)
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            ReadingDial(current.weightKg, !done, current.waitingForImpedance,
+                Modifier.widthIn(max = if (done) 235.dp else 360.dp).fillMaxWidth().aspectRatio(1f))
+            Text(
+                when {
+                    done && current.duplicate -> "与上次相同，未重复记录"
+                    done && current.impedance == null -> "已记录体重"
+                    done -> "测量完成，可以下秤了"
+                    current.waitingForImpedance -> "正在读取体脂，请站稳"
+                    else -> "请保持站立"
+                },
+                Modifier.padding(vertical = if (done) 12.dp else 40.dp),
+                color = Color.White, fontSize = 18.sp,
+            )
             if (done) {
-                Column(Modifier.floatCard().padding(horizontal = 18.dp, vertical = 8.dp)) {
-                    delta?.let { DeltaLine(it, part.label) }
-                    current.metrics?.let { ResultLines(it) }
+                if (delta != null || current.metrics != null) {
+                    Column(Modifier.floatCard().padding(horizontal = 18.dp, vertical = 8.dp)) {
+                        delta?.let { DeltaLine(it, part.label) }
+                        current.metrics?.let { ResultLines(it) }
+                    }
                 }
                 if (!profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
-                    Text(
-                        "完善资料后算出体脂",
-                        modifier = Modifier
-                            .clickable(onClick = onOpenProfile)
-                            .padding(top = 16.dp),
-                        color = MiPalette.Thin,
-                        fontSize = 15.sp,
-                    )
-                }
-                current.savedId?.let { id ->
-                    Text(
-                        "原始记录",
-                        modifier = Modifier
-                            .clickable { onOpenRecord(id) }
-                            .padding(top = 12.dp),
-                        color = MiPalette.Muted,
-                        fontSize = 14.sp,
-                    )
+                    Text("完善资料后计算体脂", Modifier.clickable(onClick = onOpenProfile).padding(14.dp),
+                        color = MiPalette.Mint)
                 }
             }
         }
         if (done) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp)
-                    .height(54.dp)
-                    .background(MiPalette.Track, RoundedCornerShape(27.dp))
-                    .clickable { vm.dismissWeigh() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("完成", color = MiPalette.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                current.savedId?.let { id ->
+                    Text("身体报告", Modifier.clickable { onOpenRecord(id) }.padding(14.dp), color = Color.White)
+                }
+                Box(Modifier.weight(1f).height(50.dp).clip(CircleShape).background(MiPalette.Mint)
+                    .clickable { vm.dismissWeigh() }, contentAlignment = Alignment.Center) {
+                    Text("完成", color = MiPalette.Ink, fontWeight = FontWeight.Medium)
+                }
+            }
+        } else {
+            Row(Modifier.padding(bottom = 30.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Bluetooth, null, tint = MiPalette.Mint)
+                Text("正在接收体脂秤数据", color = MiPalette.Mint, fontSize = 14.sp)
             }
         }
     }
 }
 
 @Composable
-private fun ReadingDial(
-    weight: Double,
-    moving: Boolean,
-    settling: Boolean,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    val spin = rememberInfiniteTransition(label = "dial")
-    val rotation by spin.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (settling) 2200 else 1200, easing = LinearEasing)),
-        label = "spin",
-    )
-    val colors = listOf(MiPalette.Thin, MiPalette.Normal, MiPalette.Over, MiPalette.Obese)
+private fun ReadingDial(weight: Double, moving: Boolean, settling: Boolean, modifier: Modifier) {
+    val rotation = if (moving) {
+        rememberInfiniteTransition(label = "称重").animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(if (settling) 3200 else 2300, easing = LinearEasing)),
+            label = "轨迹",
+        )
+    } else null
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 16.dp.toPx()
-            val inset = stroke
-            val arc = Size(size.width - inset * 2, size.height - inset * 2)
-            val origin = Offset(inset, inset)
-            val gap = 10f
-            val sweep = (360f - gap * colors.size) / colors.size
-            colors.forEachIndexed { index, color ->
-                drawArc(
-                    color = color,
-                    startAngle = -90f + index * (sweep + gap),
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = origin,
-                    size = arc,
-                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                )
+            val radius = size.minDimension * .44f
+            listOf(.82f, 1f, 1.11f).forEach { scale ->
+                drawCircle(Color(0xFF538E78), radius * scale, style = Stroke(1.dp.toPx()))
             }
-            drawCircle(Color.White, radius = size.minDimension * 0.34f)
-            if (moving) {
-                drawArc(
-                    color = Color.White,
-                    startAngle = rotation - 90f,
-                    sweepAngle = if (settling) 48f else 26f,
-                    useCenter = false,
-                    topLeft = origin,
-                    size = arc,
-                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
+            val angle = (rotation?.value ?: 0f) - 40f
+            drawArc(MiPalette.Mint, angle - 44f, 44f, false,
+                Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
+                style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+            val radians = Math.toRadians(angle.toDouble())
+            drawCircle(MiPalette.Apricot, 6.dp.toPx(), center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * radius)
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                weight.digits(2),
-                color = MiPalette.Ink,
-                fontSize = 46.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-1.2).sp,
-            )
-            Text("公斤", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row {
+            Text(weight.digits(2), Modifier.alignByBaseline(), color = Color.White,
+                fontSize = if (moving) 56.sp else 38.sp, fontWeight = FontWeight.Light, letterSpacing = (-1.5).sp)
+            Text(" kg", Modifier.alignByBaseline(), color = Color.White, fontSize = 17.sp)
         }
     }
 }
 
 @Composable
 private fun DeltaLine(delta: Double, period: String) {
-    val down = delta < -0.05
-    val up = delta > 0.05
+    val down = delta < -0.005
+    val up = delta > 0.005
     val color = if (down) MiPalette.Down else if (up) MiPalette.Over else MiPalette.Muted
     val text = when {
         down -> "比上次$period  −${abs(delta).digits(2)}"

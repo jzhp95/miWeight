@@ -30,12 +30,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: HistoryViewModel = viewModel()) {
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        PageBack(onBack)
-        Text(
-            "设置",
-            modifier = Modifier.padding(start = 24.dp, top = 18.dp, end = 24.dp),
-            style = MaterialTheme.typography.headlineMedium,
-        )
+        PageHeader("设置", onBack)
         Column(
             Modifier
                 .padding(start = 16.dp, top = 20.dp, end = 16.dp)

@@ -2,24 +2,19 @@ package com.miweight.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.background
+import android.content.Intent
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,10 +23,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,96 +51,92 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             .fillMaxSize()
             .washBackground()
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
+            .navigationBarsPadding(),
     ) {
-        Box(
-            Modifier
-                .padding(top = 8.dp)
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MiPalette.Track)
-                .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp))
+        PageHeader("身体报告", onBack) {
+            if (item != null) IconButton(onClick = {
+                val report = buildString {
+                    appendLine("轻衡 · ${item.measuredAt.asDateTime()}")
+                    appendLine("体重 ${item.weightKg.digits(2)} kg")
+                    item.bodyFat?.let { appendLine("体脂率 ${it.digits(1)}%") }
+                    item.muscleKg?.let { appendLine("肌肉量 ${it.digits(2)} kg") }
+                    item.water?.let { appendLine("水分 ${it.digits(1)}%") }
+                }
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
+                context.startActivity(Intent.createChooser(send, "分享身体报告"))
+            }) { Icon(Icons.Outlined.Share, "分享身体报告") }
         }
-        if (item == null) {
-            Text("这条记录不存在", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            return
-        }
-        val manual = item.source == ManualMeasurement.SOURCE
-        Row(
-            Modifier.padding(top = 18.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Text(item.weightKg.digits(if (manual) 2 else 1), fontSize = 40.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
-            Text(
-                "公斤",
-                modifier = Modifier.padding(start = 3.dp, bottom = 6.dp),
-                color = MiPalette.Ink,
-                fontSize = 16.sp,
-            )
-        }
-        Text(
-            item.measuredAt.asDateTime(withSeconds = true),
-            modifier = Modifier.padding(top = 6.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-        )
-        Text(
-            listOfNotNull(
-                if (manual) null else if (item.scaleTimeValid) "时间来自秤" else "时间来自手机",
-                item.source,
-                if (item.unit != "KG" && item.unit != "kg") "${item.weightNative.digits(2)} ${item.unitLabel()}" else null,
-            ).joinToString("  ·  "),
-            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
-        )
-        MetricList(item.detailRows())
-        if (!manual) {
-            Text(
-                if (showRaw) "收起原始数据" else "原始数据",
-                modifier = Modifier
-                    .clickable { showRaw = !showRaw }
-                    .padding(top = 22.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
-            )
-            if (showRaw) {
-                Text(
-                    item.rawHex,
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .clickable {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard.setPrimaryClip(ClipData.newPlainText("scale", item.rawHex))
-                        },
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 13.sp,
-                )
-                Text(
-                    "控制字 %02X %02X".format(item.control0, item.control1),
-                    modifier = Modifier.padding(top = 4.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            if (item == null) {
+                Text("这条记录不存在", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                return
             }
+            val manual = item.source == ManualMeasurement.SOURCE
+            var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+            Text(item.measuredAt.asDateTime(true), Modifier.align(Alignment.CenterHorizontally),
+                fontSize = 14.sp, color = MiPalette.Muted)
+            CompositionRing(item)
+            HorizontalDivider(color = MiPalette.Line)
+            Text("身体指标", Modifier.padding(top = 16.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            ReportMetrics(item)
+            TextButton(onClick = { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally)) {
+                Text(if (expanded) "收起全部指标" else "查看全部指标")
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+            }
+            if (expanded) {
+                MetricList(item.detailRows())
+            }
+            Text(
+                listOfNotNull(
+                    if (manual) null else if (item.scaleTimeValid) "时间来自秤" else "时间来自手机",
+                    item.source,
+                    if (item.unit != "KG" && item.unit != "kg") "${item.weightNative.digits(2)} ${item.unitLabel()}" else null,
+                ).joinToString("  ·  "),
+                Modifier.padding(top = 12.dp), color = MiPalette.Muted, fontSize = 13.sp,
+            )
+            if (!manual) {
+                Text(
+                    if (showRaw) "收起原始数据" else "原始数据",
+                    modifier = Modifier
+                        .clickable { showRaw = !showRaw }
+                        .padding(top = 22.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                )
+                if (showRaw) {
+                    Text(
+                        item.rawHex,
+                        modifier = Modifier
+                            .padding(top = 10.dp)
+                            .clickable {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard.setPrimaryClip(ClipData.newPlainText("scale", item.rawHex))
+                            },
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "控制字 %02X %02X".format(item.control0, item.control1),
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(top = 28.dp),
+                color = MaterialTheme.colorScheme.outline,
+                thickness = 0.5.dp,
+            )
+            Text(
+                "删除这条记录",
+                modifier = Modifier
+                    .clickable { confirm = true }
+                    .padding(vertical = 18.dp),
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 15.sp,
+            )
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(top = 28.dp),
-            color = MaterialTheme.colorScheme.outline,
-            thickness = 0.5.dp,
-        )
-        Text(
-            "删除这条记录",
-            modifier = Modifier
-                .clickable { confirm = true }
-                .padding(vertical = 18.dp),
-            color = MaterialTheme.colorScheme.error,
-            fontSize = 15.sp,
-        )
     }
     if (confirm && item != null) {
         AlertDialog(
@@ -175,7 +166,7 @@ private fun MeasurementEntity.detailRows(): List<Pair<String, String>> {
     add("脂肪量", fatMassKg?.let { "${it.digits(2)} kg" })
     add("相对标准脂肪", fatVsIdealKg?.let { signedKg(it) })
     add("水分", water?.let { "${it.digits(1)}%  ${waterLabel.orEmpty()}".trim() })
-    add("肌肉", muscleKg?.let { "${it.digits(1)} kg" })
+    add("肌肉", muscleKg?.let { "${it.digits(2)} kg" })
     add("肌肉率", musclePercent?.let { "${it.digits(1)}%" })
     add("骨量", boneKg?.let { "${it.digits(2)} kg  ${boneLabel.orEmpty()}".trim() })
     add("去脂体重", lbmKg?.let { "${it.digits(1)} kg" })

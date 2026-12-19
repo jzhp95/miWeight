@@ -1,20 +1,43 @@
 package com.miweight.ui
 
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.miweight.ui.theme.MiPalette
+import java.time.LocalDateTime
+import kotlinx.coroutines.delay
 
 private object Routes {
     const val TODAY = "today"
@@ -49,7 +72,10 @@ fun MiWeightRoot() {
             modifier = Modifier.padding(padding),
         ) {
             composable(Routes.TODAY) {
-                MeasureScreen(
+                Journal(
+                    vm = weighVm,
+                    onManual = { nav.navigate(Routes.MANUAL) },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                     onOpenHistory = { nav.navigate(Routes.HISTORY) },
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
@@ -74,6 +100,7 @@ fun MiWeightRoot() {
             }
             composable(Routes.WEIGH) {
                 WeighScreen(
+                    vm = weighVm,
                     onClose = { nav.popBackStack() },
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
@@ -93,6 +120,63 @@ fun MiWeightRoot() {
             }
             composable(Routes.SETTINGS) {
                 SettingsScreen(onBack = { nav.popBackStack() })
+            }
+        }
+    }
+}
+
+private enum class Tab(val title: String) { Today("今天"), Trends("趋势"), Account("我的") }
+
+@Composable
+private fun Journal(
+    vm: MeasureViewModel,
+    onManual: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenRecord: (Long) -> Unit,
+) {
+    var selected by rememberSaveable { mutableStateOf(Tab.Today) }
+    val state = rememberSaveableStateHolder()
+    val history by vm.history.collectAsState()
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = LocalDateTime.now()
+            delay(60_000L - now.second * 1000L)
+        }
+    }
+    BackHandler(selected != Tab.Today) { selected = Tab.Today }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            state.SaveableStateProvider(selected.name) {
+                when (selected) {
+                    Tab.Today -> MeasureScreen(vm, history, now, onManual, onOpenProfile, onOpenRecord) {
+                        selected = Tab.Trends
+                    }
+                    Tab.Trends -> TrendsScreen(history, now.toLocalDate(), onOpenHistory, onOpenRecord)
+                    Tab.Account -> AccountScreen(vm, history.size, onOpenHistory, onOpenProfile, onOpenSettings)
+                }
+            }
+        }
+        HorizontalDivider(color = MiPalette.Line)
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            Tab.entries.forEach { tab ->
+                val active = tab == selected
+                val color = if (active) MiPalette.Selected else MiPalette.Muted
+                Column(
+                    Modifier.weight(1f).selectable(active, role = Role.Tab) { selected = tab }
+                        .padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val icon = when (tab) {
+                        Tab.Today -> if (active) Icons.Filled.Home else Icons.Outlined.Home
+                        Tab.Trends -> Icons.AutoMirrored.Outlined.ShowChart
+                        Tab.Account -> if (active) Icons.Filled.Person else Icons.Outlined.Person
+                    }
+                    Icon(icon, null, tint = color)
+                    Text(tab.title, fontSize = 12.sp, color = color)
+                }
             }
         }
     }

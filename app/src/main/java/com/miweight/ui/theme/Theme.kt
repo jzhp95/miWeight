@@ -8,8 +8,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -18,23 +16,21 @@ import androidx.compose.ui.unit.sp
 import com.miweight.protocol.BmiBand
 
 object MiPalette {
-    val Ink = Color(0xFF1B2A4A)
-    val Muted = Color(0xFF6E7C93)
-    val Track = Color(0xFFDCE8F8)
-    val Card = Color.White
-    val Selected = Color(0xFF3B82F6)
-    val Line = Color(0xFFD7E3F2)
-    val Grid = Color(0xFFE3EDF8)
-    val ChartLine = Color(0xFF3B82F6)
-    val Thin = Color(0xFF3B82F6)
-    val Normal = Color(0xFF22C55E)
-    val Over = Color(0xFFF5A524)
-    val Obese = Color(0xFFFF5D73)
-    val Down = Color(0xFF16A34A)
-    val PageTop = Color(0xFFD7E8FF)
-    val PageMid = Color(0xFFF5F9FF)
-    val PageBottom = Color(0xFFFFF4E8)
-    val Page = Color(0xFFEAF3FF)
+    val Ink = Color(0xFF10281E)
+    val Muted = Color(0xFF59665D)
+    val Track = Color(0xFFECEDE3)
+    val Card = Color(0xFFFFFDF7)
+    val Apricot = Color(0xFFFFA34D)
+    val Night = Color(0xFF004432)
+    val Mint = Color(0xFF9BE2B7)
+    val Selected = Color(0xFF00633F)
+    val Line = Color(0xFFE1E0D4)
+    val Thin = Color(0xFF3278AE)
+    val Normal = Color(0xFF138669)
+    val Over = Color(0xFFCC730E)
+    val Obese = Color(0xFFC23F53)
+    val Down = Color(0xFF007463)
+    val Page = Color(0xFFFFFAF1)
 
     fun bandColor(bmi: Double?): Color = bmi?.let { bandColor(BmiBand.fromBmi(it)) } ?: Thin
 
@@ -47,18 +43,22 @@ object MiPalette {
     }
 }
 
-fun Modifier.washBackground(): Modifier = background(
-    Brush.verticalGradient(listOf(MiPalette.PageTop, MiPalette.PageMid, MiPalette.PageBottom)),
-)
+fun Modifier.washBackground(): Modifier = background(MiPalette.Page)
 
-fun Modifier.floatCard(): Modifier = this
-    .shadow(12.dp, RoundedCornerShape(28.dp), ambientColor = Color(0x223B82F6), spotColor = Color(0x143B82F6))
-    .clip(RoundedCornerShape(28.dp))
-    .background(MiPalette.Card)
+fun Modifier.floatCard(): Modifier = clip(RoundedCornerShape(20.dp)).background(MiPalette.Card)
 
 private val LightColors = lightColorScheme(
     primary = MiPalette.Selected,
     onPrimary = Color.White,
+    primaryContainer = MiPalette.Track,
+    onPrimaryContainer = MiPalette.Ink,
+    secondary = MiPalette.Selected,
+    secondaryContainer = MiPalette.Track,
+    onSecondaryContainer = MiPalette.Ink,
+    surfaceTint = MiPalette.Selected,
+    surfaceContainer = MiPalette.Page,
+    surfaceContainerHigh = MiPalette.Page,
+    surfaceContainerHighest = MiPalette.Track,
     background = MiPalette.Page,
     onBackground = MiPalette.Ink,
     surface = MiPalette.Card,
@@ -72,7 +72,7 @@ private val LightColors = lightColorScheme(
 
 private val AppTypography = Typography(
     displayLarge = TextStyle(fontSize = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
-    headlineMedium = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+    headlineMedium = TextStyle(fontSize = 23.sp, fontWeight = FontWeight.Bold),
     titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
     bodyLarge = TextStyle(fontSize = 16.sp),
     bodyMedium = TextStyle(fontSize = 14.sp),
