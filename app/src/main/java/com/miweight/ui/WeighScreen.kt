@@ -98,7 +98,7 @@ fun WeighScreen(
             IconButton(onClick = vm::dismissWeigh, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.Outlined.Close, "关闭", tint = Color.White)
             }
-            Text(if (done) "称重完成" else "正在称重", color = Color.White, fontSize = 21.sp)
+            Text(if (current.saveError != null) "未保存" else if (done) "称重完成" else "正在称重", color = Color.White, fontSize = 21.sp)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -107,6 +107,7 @@ fun WeighScreen(
                 Modifier.widthIn(max = if (done) 235.dp else 360.dp).fillMaxWidth().aspectRatio(1f))
             Text(
                 when {
+                    current.saveError != null -> current.saveError
                     done && current.duplicate -> "与上次相同，未重复记录"
                     done && current.impedance == null -> "已记录体重，未测得有效阻抗"
                     done && current.metrics?.bodyFatPercent == null -> "已记录体重和阻抗，暂无体脂率"
@@ -124,7 +125,7 @@ fun WeighScreen(
                         current.metrics?.let { ResultLines(it) }
                     }
                 }
-                if (!profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
+                if (current.saveError == null && !profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
                     Text("完善资料后计算体脂", Modifier.clickable(onClick = onOpenProfile).padding(14.dp),
                         color = MiPalette.Mint)
                 }

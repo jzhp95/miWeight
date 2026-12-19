@@ -50,6 +50,7 @@ import com.miweight.protocol.Sex
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.washBackground
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,7 +70,7 @@ fun ProfileScreen(
             .statusBarsPadding(),
     ) {
         PageHeader("身体资料", onBack) {
-            TextButton(onClick = onOpenSettings) { Text("设置") }
+            TextButton(onClick = onOpenSettings) { Text("数据管理") }
         }
         Column(
             Modifier
@@ -159,8 +160,9 @@ fun ProfileScreen(
         }
     }
     if (pickingBirthday) {
-        val initial = vm.birthday?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli()
-        val state = rememberDatePickerState(initialSelectedDateMillis = initial)
+        val today = LocalDate.now()
+        val initial = vm.birthday?.takeIf { it.year >= 1900 && !it.isAfter(today) }?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli()
+        val state = rememberDatePickerState(initialSelectedDateMillis = initial, yearRange = 1900..today.year)
         DatePickerDialog(
             onDismissRequest = { pickingBirthday = false },
             confirmButton = {

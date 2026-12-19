@@ -2,7 +2,9 @@ package com.miweight.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
@@ -10,6 +12,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,16 +29,23 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.miweight.MiWeightApplication
+import com.miweight.data.RECOVERY_CHECKING
+import com.miweight.data.StartupPhase
 import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.washBackground
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
@@ -51,13 +61,58 @@ private object Routes {
 
 @Composable
 fun MiWeightRoot() {
+    val app = LocalContext.current.applicationContext as MiWeightApplication
+    val phase by app.startup.collectAsState()
+    when (val current = phase) {
+        StartupPhase.Checking -> RecoveryWait()
+        is StartupPhase.Blocked -> RecoveryBlocked(current.reason, current.snapshots) { app.retryRecovery() }
+        StartupPhase.Ready -> ReadyRoot()
+    }
+}
+
+@Composable
+private fun RecoveryWait() {
+    Column(
+        Modifier.fillMaxSize().washBackground().padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(RECOVERY_CHECKING, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
+    }
+}
+
+@Composable
+private fun RecoveryBlocked(reason: String, snapshots: List<String>, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().washBackground().statusBarsPadding().navigationBarsPadding().padding(20.dp).verticalScroll(rememberScrollState()),
+    ) {
+        Text("上次恢复未能完成", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
+        Spacer(Modifier.height(12.dp))
+        Text(reason, fontSize = 16.sp, color = MiPalette.Ink)
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onRetry, Modifier.fillMaxWidth().height(48.dp)) { Text("重试恢复原数据") }
+        Spacer(Modifier.height(24.dp))
+        Text("可用快照（只读）", fontSize = 16.sp, color = MiPalette.Ink)
+        Text("保护解除前不会写入或清空这些文件。", fontSize = 13.sp, color = MiPalette.Muted)
+        if (snapshots.isEmpty()) {
+            Text("没有可用快照", Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
+        } else {
+            snapshots.forEach { name ->
+                Text(name, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadyRoot() {
     val nav = rememberNavController()
     val weighVm: MeasureViewModel = viewModel()
     val session by weighVm.weighSession.collectAsState()
 
-    LaunchedEffect(session?.token) {
-        val route = nav.currentDestination?.route
-        if (session != null && route != Routes.WEIGH && route != Routes.MANUAL) {
+    val current by nav.currentBackStackEntryAsState()
+    val route = current?.destination?.route
+    LaunchedEffect(session?.token, route == Routes.SETTINGS) {
+        if (session != null && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL) {
             nav.navigate(Routes.WEIGH) { launchSingleTop = true }
         }
     }
@@ -155,7 +210,7 @@ private fun Journal(
                         selected = Tab.Trends
                     }
                     Tab.Trends -> TrendsScreen(history, now.toLocalDate(), onOpenHistory, onOpenRecord)
-                    Tab.Account -> AccountScreen(vm, history.size, onOpenHistory, onOpenProfile, onOpenSettings)
+                    Tab.Account -> AccountScreen(vm, history, onOpenHistory, onOpenProfile, onOpenSettings)
                 }
             }
         }

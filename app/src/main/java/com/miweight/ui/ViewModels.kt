@@ -11,8 +11,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.miweight.MiWeightApplication
+import android.content.ClipData
+import android.content.pm.PackageManager
+import com.miweight.data.CsvScope
+import com.miweight.data.MeasurementEntity
 import com.miweight.data.ManualMeasurement
 import com.miweight.data.UserProfile
+import com.miweight.data.describeExport
+import com.miweight.data.shareBlock
 import com.miweight.protocol.Sex
 import java.time.Instant
 import java.time.LocalDate
@@ -63,22 +69,61 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     val history = repository.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     var message by mutableStateOf<String?>(null)
         private set
+    private var selection by mutableStateOf<List<MeasurementEntity>?>(null)
+    val exportCount get() = selection?.size
+    var exportScope by mutableStateOf(CsvScope.Summary)
+        private set
+    private var exporting = false
 
-    fun export(context: Context) {
+    fun requestExport(rows: List<MeasurementEntity>) {
+        if (exporting) return
+        selection = rows.toList()
+        exportScope = CsvScope.Summary
+        message = null
+    }
+
+    fun chooseScope(scope: CsvScope) {
+        exportScope = scope
+    }
+
+    fun cancelExport() {
+        selection = null
+    }
+
+    fun confirmExport(context: Context) {
+        val confirmed = selection ?: return
+        val count = confirmed.size
+        if (exporting) return
+        val scope = exportScope
+        selection = null
+        exporting = true
         viewModelScope.launch {
             try {
-                val file = repository.exportCsv()
+                val described = describeExport(scope)
+                val file = repository.exportCsv(scope, confirmed)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/csv"
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, if (scope == CsvScope.Summary) "轻衡摘要 $count 条" else "轻衡完整记录 $count 条")
+                    clipData = ClipData.newRawUri("导出记录", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(send, "导出记录"))
+                val handlers = context.packageManager.queryIntentActivities(send, PackageManager.MATCH_DEFAULT_ONLY)
+                val blocked = shareBlock(handlers.size)
+                if (blocked != null) {
+                    message = blocked
+                    file.delete()
+                    return@launch
+                }
+                // The chooser grants temporary URI access only to the selected receiver.
+                context.startActivity(Intent.createChooser(send, described.fields.joinToString("、")))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 message = error.message ?: "导出失败"
+            } finally {
+                exporting = false
             }
         }
     }
@@ -94,14 +139,17 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
         private set
 
+    fun consumeSaved() { savedId = null }
+
     fun clearError() {
         error = null
     }
 
-    fun save(weight: String, measuredAt: LocalDateTime) {
+    fun save(weight: String, measuredAt: LocalDateTime, original: MeasurementEntity?, note: String) {
         if (saving || savedId != null) return
         val entry = try {
-            ManualMeasurement.parse(weight, measuredAt, Instant.now(), ZoneId.systemDefault())
+            if (original != null && (original.source != ManualMeasurement.SOURCE || original.deviceName.isNotBlank())) null
+            else ManualMeasurement.parse(weight, measuredAt, Instant.now(), ZoneId.systemDefault())
         } catch (invalid: IllegalArgumentException) {
             error = invalid.message
             return
@@ -110,7 +158,14 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
         error = null
         viewModelScope.launch {
             try {
-                savedId = repository.addManualMeasurement(entry)
+                val memo = note.trim().ifEmpty { null }
+                savedId = if (original == null) repository.addManualMeasurement(requireNotNull(entry), memo)
+                else {
+                    repository.edit(original, entry, memo)
+                    original.id
+                }
+            } catch (invalid: IllegalArgumentException) {
+                error = invalid.message
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -127,10 +182,20 @@ class DetailViewModel(app: Application, savedStateHandle: SavedStateHandle) : An
     private val id = checkNotNull(savedStateHandle.get<String>("id")).toLong()
     val entity = repository.observe(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    var deleteError by mutableStateOf<String?>(null)
+        private set
+
     fun delete(onDone: () -> Unit) {
         viewModelScope.launch {
-            repository.delete(id)
-            onDone()
+            try {
+                deleteError = null
+                repository.delete(id)
+                onDone()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                deleteError = e.message ?: "移入回收站失败，请重试"
+            }
         }
     }
 }
@@ -164,6 +229,10 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 message = "还差性别或生日"
                 return
             }
+            chosenBirthday.year < com.miweight.data.FIRST_YEAR || chosenBirthday.isAfter(LocalDate.now()) -> {
+                message = "生日应在 1900 年至今天之间"
+                return
+            }
             height == null || height !in 100.0..220.0 -> {
                 message = "身高需要在 100 到 220 厘米之间"
                 return
@@ -175,6 +244,8 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 onDone()
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: IllegalArgumentException) {
+                message = error.message
             } catch (_: Exception) {
                 message = "资料或历史指标更新失败，请重试"
             }

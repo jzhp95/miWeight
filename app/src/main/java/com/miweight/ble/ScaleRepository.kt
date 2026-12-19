@@ -19,13 +19,28 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.miweight.data.ManualMeasurement
-import com.miweight.data.MeasurementDao
+import androidx.room.withTransaction
+import com.miweight.data.AppDatabase
+import com.miweight.data.Snapshots
+import com.miweight.data.Archive
+import com.miweight.data.ArchiveCodec
+import com.miweight.data.ArchiveCapacity
+import com.miweight.data.ArchiveFull
+import com.miweight.data.ArchiveUsage
+import com.miweight.data.validateForSave
+import com.miweight.data.CsvScope
+import com.miweight.data.ImportPlan
+import com.miweight.data.RestoreCoordinator
+import com.miweight.data.StaleOperation
+import com.miweight.data.StorageGate
+import com.miweight.data.RestoreJournal
+import com.miweight.data.capacityDecision
+import com.miweight.data.verifiedExport
+import kotlinx.coroutines.NonCancellable
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.MeasurementMapper
 import com.miweight.data.ProfileStore
 import com.miweight.data.UserProfile
-import com.miweight.data.csvHeader
-import com.miweight.data.csvRow
 import com.miweight.protocol.BodyComposition
 import com.miweight.protocol.BodyMetrics
 import com.miweight.protocol.ScaleFrame
@@ -53,8 +68,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class ListenStatus(
@@ -102,17 +115,27 @@ data class WeighSession(
     val savedId: Long?,
     val duplicate: Boolean,
     val token: Int,
+    val saveError: String? = null,
 )
 
-class ScaleRepository(
+class ScaleRepository internal constructor(
     private val app: Context,
-    private val dao: MeasurementDao,
+    private val db: AppDatabase,
     private val profileStore: ProfileStore,
+    internal val snapshots: Snapshots,
+    private val journal: RestoreJournal,
 ) {
+    private val dao = db.measurementDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val metricsLock = Mutex()
+    private val metricsLock = StorageGate()
+    private val capacity = ArchiveCapacity()
+    private val restore = RestoreCoordinator(journal, ::writeAndVerify)
     private val main = Handler(Looper.getMainLooper())
-    private val events = Channel<Event>(Channel.UNLIMITED)
+    private val events = Channel<Pair<Long, Event>>(Channel.UNLIMITED)
+    private fun enqueue(event: Event, ticket: Long = metricsLock.generation) {
+        if (!recoveryBlocked && ticket == metricsLock.generation) events.trySend(ticket to event)
+        else if (event is Event.HistoryReady) event.onStored(false)
+    }
     private val devices = LinkedHashMap<String, ScaleDevice>()
     private val logLines = ArrayDeque<String>()
     private val logClock = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -138,6 +161,8 @@ class ScaleRepository(
     val recent: Flow<List<MeasurementEntity>> = dao.observeRecent()
 
     private var inForeground = false
+    private var armed = false
+    private val recoveryBlocked get() = metricsLock.blocked
     private var listenRequested = false
     private var syncing = false
     private var progress = SyncProgress()
@@ -164,46 +189,50 @@ class ScaleRepository(
         val receivedAt: Long,
     )
 
-    private val sessionListener = object : ScaleSession.Listener {
+    private fun sessionListener(ticket: Long) = object : ScaleSession.Listener {
+        private fun send(event: Event) = enqueue(event, ticket)
+
         override fun onLog(message: String) {
-            events.trySend(Event.Log(message))
+            send(Event.Log(message))
         }
 
         override fun onFrame(frame: ScaleFrame, source: String, counted: Boolean) {
             val address = sessionAddress ?: return
             val known = devices[address]
             val device = known ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
-            events.trySend(Event.Frame(frame, source, device, counted))
+            send(Event.Frame(frame, source, device, counted))
         }
 
         override fun onInfo(info: DeviceInfo) {
-            events.trySend(Event.Info(info))
+            send(Event.Info(info))
         }
 
         override fun onProgress(message: String) {
-            events.trySend(Event.Progress(message))
+            send(Event.Progress(message))
         }
 
         override fun onHistoryReady(onStored: (Boolean) -> Unit) {
-            events.trySend(Event.HistoryReady(onStored))
+            send(Event.HistoryReady(onStored))
         }
 
         override fun onFinished(message: String) {
-            events.trySend(Event.SyncEnded(true, message))
+            send(Event.SyncEnded(true, message))
         }
 
         override fun onCount(count: Int) {
-            events.trySend(Event.Count(count))
+            send(Event.Count(count))
         }
 
         override fun onFailed(message: String, retryable: Boolean) {
-            events.trySend(Event.SyncEnded(false, message, retryable))
+            send(Event.SyncEnded(false, message, retryable))
         }
     }
 
     private var sessionAddress: String? = null
 
-    init {
+    fun arm() {
+        if (armed || recoveryBlocked) return
+        armed = true
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -231,9 +260,15 @@ class ScaleRepository(
         }
         _status.update { it.copy(bluetoothOn = bluetoothAdapter()?.isEnabled == true) }
         scope.launch {
-            for (event in events) {
+            for ((ticket, event) in events) {
+                if (recoveryBlocked || ticket != metricsLock.generation) {
+                    if (event is Event.HistoryReady) event.onStored(false)
+                    continue
+                }
                 try {
                     handle(event)
+                } catch (_: StaleOperation) {
+                    continue
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -248,47 +283,161 @@ class ScaleRepository(
 
     fun observe(id: Long): Flow<MeasurementEntity?> = dao.observe(id)
 
-    suspend fun delete(id: Long) = dao.delete(id)
+    val trash = dao.observeTrash()
 
-    internal suspend fun addManualMeasurement(entry: ManualMeasurement): Long = metricsLock.withLock {
+    suspend fun delete(id: Long) = metricsLock.withLock {
+        val deletedAt = System.currentTimeMillis()
+        val row = requireNotNull(dao.byId(id)) { "记录已变化，请重新打开" }
+        withContext(Dispatchers.IO) { capacity.measure(::currentArchive).checkTrash(row, deletedAt) }
+        capacity.invalidate()
+        check(dao.trash(id, deletedAt) == 1)
+    }
+
+    suspend fun restoreRow(id: Long) = metricsLock.withLock {
+        capacity.invalidate()
+        check(dao.restore(id) == 1)
+    }
+
+    suspend fun purge(id: Long) = metricsLock.withLock {
+        capacity.invalidate()
+        check(dao.purge(id) == 1)
+    }
+
+    private suspend fun currentArchive() = Archive(profileStore.profile.first(), dao.archiveRows())
+
+    private suspend fun insertChecked(entity: MeasurementEntity): Long = withContext(Dispatchers.IO) {
+        if (dao.findIdByDedupKey(entity.dedupKey) != null) return@withContext -1L
+        capacity.insert(entity, ::currentArchive, dao::insert)
+    }
+
+    internal suspend fun archive() = metricsLock.withLock { currentArchive() }
+
+    internal suspend fun applyImport(plan: ImportPlan, replace: Boolean) = withContext(Dispatchers.IO) {
+        metricsLock.withLock {
+            if (recoveryBlocked) throw IllegalArgumentException("恢复尚未完成，请先重试恢复原数据")
+            val before = currentArchive()
+            require(before == plan.original) { "记录或资料已变化，请重新预览" }
+            if (!replace && plan.additions.isEmpty()) return@withLock
+            val backup = if (replace) requireNotNull(plan.backup) { "缺少完整备份" } else null
+            backup?.profile?.validateForSave()
+            val merged = if (backup != null) backup else Archive(before.profile, before.rows + plan.additions)
+            val gate = capacityDecision(
+                existing = before.rows.size,
+                additions = plan.additions.size,
+                encodedBytes = ArchiveCodec.uncompressedSize(merged),
+                replace = replace,
+                replacementRows = merged.rows.size,
+            )
+            if (!gate.write) {
+                if (gate.reason != null) throw IllegalArgumentException(gate.reason)
+                return@withLock
+            }
+            capacity.invalidate()
+            if (backup == null) {
+                snapshots.save(before, "合并前")
+                withContext(NonCancellable) { db.withTransaction { dao.insertAll(plan.additions) } }
+                return@withLock
+            }
+            val recalculate = profileStore.needsRecalculation.first()
+            snapshots.save(before, "恢复前")
+            restore.replace(before, recalculate, backup) {
+                metricsLock.block()
+                withContext(Dispatchers.Main.immediate) {
+                    (app as com.miweight.MiWeightApplication).enterRecoveryBlock()
+                    pendingJob?.cancel()
+                    pendingWeightOnly = null
+                    _session.value = null
+                    _live.value = null
+                    stopListening()
+                    if (syncing) finishSync(false, "恢复期间停止同步")
+                }
+            }
+        }
+    }
+
+    internal suspend fun recoverStorage() = metricsLock.recover { required ->
+        restore.recover(required)
+    }
+
+    private suspend fun writeAndVerify(archive: Archive, recalculate: Boolean) {
+        capacity.invalidate()
+        db.withTransaction {
+            dao.clearForRestore()
+            if (archive.rows.isNotEmpty()) dao.insertAll(archive.rows)
+            profileStore.writeState(archive.profile, recalculate)
+        }
+        val stored = currentArchive()
+        check(stored.rows == archive.rows.sortedBy { it.id }) { "记录校验失败" }
+        check(stored.profile == archive.profile) { "资料校验失败" }
+        check(profileStore.needsRecalculation.first() == recalculate) { "重算状态校验失败" }
+    }
+
+    internal suspend fun edit(original: MeasurementEntity, entry: ManualMeasurement?, note: String?) =
+        metricsLock.withLock {
+            require(dao.byId(original.id) == original && original.deletedAt == null) { "记录已变化，请重新打开" }
+            val edited = if (entry == null) original else {
+                require(original.source == ManualMeasurement.SOURCE && original.deviceName.isBlank())
+                val conflict = dao.findIdByDedupKey(entry.dedupKey)
+                require(conflict == null || conflict == original.id) { "同一时间已有相同记录，请检查回收站和历史记录" }
+                MeasurementMapper.toManualEntity(entry, profileStore.profile.first(), original.recordedAt)
+                    .copy(id = original.id)
+            }
+            val replacement = edited.copy(note = note)
+            withContext(Dispatchers.IO) {
+                capacity.measure(::currentArchive).afterEdit(original, replacement)
+            }
+            capacity.invalidate()
+            dao.update(listOf(replacement))
+        }
+
+    internal suspend fun addManualMeasurement(entry: ManualMeasurement, note: String?): Long = metricsLock.withLock {
         val profile = refreshMetricsIfNeeded()
-        val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis())
-        val id = dao.insert(entity)
-        if (id > 0) id else checkNotNull(dao.findIdByDedupKey(entry.dedupKey))
+        val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis()).copy(note = note)
+        val id = insertChecked(entity)
+        require(id > 0) { "该记录已存在，请检查历史记录或回收站" }
+        id
     }
 
     suspend fun saveProfile(profile: UserProfile) {
+        profile.validateForSave()
         metricsLock.withLock {
+            val before = currentArchive()
+            val updated = recalculated(before.rows, profile)
+            if (before.rows.isNotEmpty() && before.profile != profile) {
+                withContext(Dispatchers.IO) { snapshots.save(before, "资料更新前") }
+            }
+            capacity.invalidate()
             profileStore.save(profile)
-            refreshMetricsIfNeeded()
+            if (updated.isNotEmpty()) dao.update(updated)
+            profileStore.finishRecalculation()
         }
     }
+
+    private suspend fun recalculated(rows: List<MeasurementEntity>, profile: UserProfile) =
+        withContext(Dispatchers.Default) {
+            val updated = rows.map { MeasurementMapper.applyMetrics(it, profile) }
+            ArchiveUsage(Archive(profile, updated)).checked()
+            updated
+        }
 
     private suspend fun refreshMetricsIfNeeded(): UserProfile {
         val profile = profileStore.profile.first()
         if (profileStore.needsRecalculation.first()) {
-            val rows = dao.allChronological()
-            if (rows.isNotEmpty()) {
-                val updated = withContext(Dispatchers.Default) {
-                    rows.map { MeasurementMapper.applyMetrics(it, profile) }
-                }
-                dao.update(updated)
-            }
+            val updated = recalculated(dao.archiveRows(), profile)
+            capacity.invalidate()
+            if (updated.isNotEmpty()) dao.update(updated)
             profileStore.finishRecalculation()
         }
         return profile
     }
 
-    suspend fun exportCsv(): File = withContext(Dispatchers.IO) {
-        val rows = dao.allChronological()
+    suspend fun exportCsv(scope: CsvScope, confirmed: List<MeasurementEntity>): File = withContext(Dispatchers.IO) {
+        val rows = metricsLock.withLock { dao.allChronological().asReversed() }
+        val csv = verifiedExport(confirmed, rows, scope)
         val dir = File(app.cacheDir, "exports").apply { mkdirs() }
         val file = File.createTempFile("miweight-", ".csv", dir)
         try {
-            file.bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.append('\uFEFF')
-                writer.appendLine(csvHeader())
-                rows.forEach { writer.appendLine(it.csvRow()) }
-            }
+            file.writeText(csv, Charsets.UTF_8)
             file
         } catch (error: Exception) {
             file.delete()
@@ -297,6 +446,7 @@ class ScaleRepository(
     }
 
     fun onAppForeground() {
+        if (!armed || recoveryBlocked) return
         inForeground = true
         publishNearbyDevices()
         startListening()
@@ -317,7 +467,7 @@ class ScaleRepository(
     }
 
     fun startListening() {
-        if (!inForeground) return
+        if (!armed || recoveryBlocked || !inForeground) return
         listenRequested = true
         scanFailures = 0
         if (scanCallback == null) restartJob?.cancel()
@@ -343,7 +493,7 @@ class ScaleRepository(
     }
 
     fun syncHistory(address: String) {
-        if (syncing || !inForeground) return
+        if (recoveryBlocked || syncing || !inForeground) return
         val adapter = bluetoothAdapter()
         if (adapter == null || !adapter.isEnabled) {
             _sync.value = SyncStatus(false, "请先打开蓝牙")
@@ -377,7 +527,7 @@ class ScaleRepository(
             return
         }
         val remote = adapter.getRemoteDevice(device.address)
-        session = ScaleSession(app, remote, device.name, sessionListener).also { it.start() }
+        session = ScaleSession(app, remote, device.name, sessionListener(metricsLock.generation)).also { it.start() }
     }
 
     fun cancelSync() {
@@ -500,7 +650,7 @@ class ScaleRepository(
         publishSession(frame, waitingForImpedance = true)
         pendingJob = scope.launch {
             delay(3_000)
-            events.trySend(Event.WeightTimeout(waiting))
+            enqueue(Event.WeightTimeout(waiting))
         }
     }
 
@@ -517,18 +667,29 @@ class ScaleRepository(
         receivedAt: Long,
         hold: Boolean,
     ): Boolean {
-        val (profile, entity, id) = metricsLock.withLock {
-            val profile = refreshMetricsIfNeeded()
-            val entity = MeasurementMapper.toEntity(
-                frame = frame,
-                profile = profile,
-                source = source,
-                deviceAddress = device.address,
-                deviceName = device.name,
-                rssi = device.rssi,
-                receivedAt = receivedAt,
+        val (profile, entity, id) = try {
+            metricsLock.withLock {
+                val profile = refreshMetricsIfNeeded()
+                val entity = MeasurementMapper.toEntity(
+                    frame = frame,
+                    profile = profile,
+                    source = source,
+                    deviceAddress = device.address,
+                    deviceName = device.name,
+                    rssi = device.rssi,
+                    receivedAt = receivedAt,
+                )
+                Triple(profile, entity, insertChecked(entity))
+            }
+        } catch (error: ArchiveFull) {
+            if (!hold) throw error // History must count this as a failure and not acknowledge it.
+            watchdog?.cancel()
+            _session.value = WeighSession(
+                WeighPhase.Done, frame.weightKg, true, false, frame.impedance, null, null,
+                duplicate = false, token = _session.value?.token ?: nextSessionToken(), saveError = error.message,
             )
-            Triple(profile, entity, dao.insert(entity))
+            _status.update { it.copy(message = error.message.orEmpty()) }
+            return false
         }
         val saved = id > 0
         if (saved) {
@@ -793,7 +954,7 @@ class ScaleRepository(
             rssi = result.rssi,
             lastSeenElapsedMs = SystemClock.elapsedRealtime(),
         )
-        events.trySend(Event.Seen(device, payload?.let(ScaleParser::parseV2)))
+        enqueue(Event.Seen(device, payload?.let(ScaleParser::parseV2)))
     }
 
     private fun payloadOf(record: android.bluetooth.le.ScanRecord?): ByteArray? {

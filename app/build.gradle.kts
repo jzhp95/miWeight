@@ -12,8 +12,8 @@ android {
         applicationId = "com.miweight"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "2.0.1"
+        versionCode = 5
+        versionName = "2.1.1"
     }
 
     buildTypes {

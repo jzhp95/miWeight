@@ -26,12 +26,16 @@ class ProfileStore(context: Context) {
         )
     }
 
-    suspend fun save(profile: UserProfile) {
+    suspend fun save(profile: UserProfile) = writeState(profile, true)
+
+    internal suspend fun restore(profile: UserProfile) = writeState(profile, false)
+
+    internal suspend fun writeState(profile: UserProfile, recalculate: Boolean) {
         dataStore.edit { prefs ->
             if (profile.sex == null) prefs.remove(Keys.SEX) else prefs[Keys.SEX] = profile.sex.name
             if (profile.heightCm == null) prefs.remove(Keys.HEIGHT) else prefs[Keys.HEIGHT] = profile.heightCm.toString()
             if (profile.birthday == null) prefs.remove(Keys.BIRTHDAY) else prefs[Keys.BIRTHDAY] = profile.birthday.toEpochDay()
-            prefs[Keys.RECALCULATE] = true
+            if (recalculate) prefs[Keys.RECALCULATE] = true else prefs.remove(Keys.RECALCULATE)
         }
     }
 

@@ -46,6 +46,15 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
     var confirm by remember { mutableStateOf(false) }
     var showRaw by remember { mutableStateOf(false) }
     val item = entity
+    var editing by rememberSaveable { mutableStateOf(false) }
+    if (editing && item != null) {
+        val initial = remember { item }
+        ManualMeasurementScreen(
+            onBack = { editing = false }, onSaved = { editing = false },
+            original = initial, vm = viewModel(key = "edit-${item.id}"),
+        )
+        return
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -54,6 +63,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             .navigationBarsPadding(),
     ) {
         PageHeader("身体报告", onBack) {
+            if (item != null) TextButton(onClick = { editing = true }) { Text("编辑") }
             if (item != null) IconButton(onClick = {
                 val report = buildString {
                     appendLine("轻衡 · ${item.measuredAt.asDateTime()}")
@@ -75,6 +85,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
             Text(item.measuredAt.asDateTime(true), Modifier.align(Alignment.CenterHorizontally),
                 fontSize = 14.sp, color = MiPalette.Muted)
+            item.note?.let { Text(it, Modifier.padding(top = 12.dp), color = MiPalette.Muted) }
             CompositionRing(item)
             HorizontalDivider(color = MiPalette.Line)
             Text("身体指标", Modifier.padding(top = 16.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)
@@ -128,8 +139,9 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
                 color = MaterialTheme.colorScheme.outline,
                 thickness = 0.5.dp,
             )
+            vm.deleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text(
-                "删除这条记录",
+                "移入回收站",
                 modifier = Modifier
                     .clickable { confirm = true }
                     .padding(vertical = 18.dp),
@@ -142,13 +154,13 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
         AlertDialog(
             onDismissRequest = { confirm = false },
             containerColor = MaterialTheme.colorScheme.background,
-            title = { Text("删除这条记录") },
-            text = { Text("${item.weightKg.digits(2)} kg，删了就不能恢复。") },
+            title = { Text("移入回收站") },
+            text = { Text("${item.weightKg.digits(2)} kg，可在「我的 → 数据管理 → 回收站」恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
                     vm.delete(onBack)
-                }) { Text("删除") }
+                }) { Text("移入回收站") }
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("留下") } },
         )

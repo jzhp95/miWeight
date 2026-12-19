@@ -8,8 +8,6 @@ import com.miweight.ui.MiWeightRoot
 import com.miweight.ui.theme.MiWeightTheme
 
 class MainActivity : ComponentActivity() {
-    private val repository by lazy { (application as MiWeightApplication).repository }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -22,11 +20,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        repository.onAppForeground()
+        (application as MiWeightApplication).onActivityForeground()
     }
 
     override fun onStop() {
-        repository.onAppBackground()
+        (application as MiWeightApplication).onActivityBackground()
         super.onStop()
     }
 }

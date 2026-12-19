@@ -21,7 +21,7 @@ import com.miweight.ui.theme.MiPalette
 @Composable
 internal fun AccountScreen(
     vm: MeasureViewModel,
-    count: Int,
+    history: List<com.miweight.data.MeasurementEntity>,
     onHistory: () -> Unit,
     onProfile: () -> Unit,
     onSettings: () -> Unit,
@@ -35,10 +35,11 @@ internal fun AccountScreen(
         Spacer(Modifier.height(28.dp))
         MenuLine(Icons.Outlined.Person, "身体资料", if (profile.complete) "" else "待完善", onProfile)
         ScaleButton(vm, showLabel = true)
-        MenuLine(Icons.Outlined.History, "称重记录", "$count 条", onHistory)
-        MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.export(context) }
-        MenuLine(Icons.Outlined.Settings, "设置", "", onSettings)
+        MenuLine(Icons.Outlined.History, "称重记录", "${history.size} 条", onHistory)
+        MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.requestExport(history) }
+        MenuLine(Icons.Outlined.Folder, "数据管理", "备份与回收站", onSettings)
         exportVm.message?.let { Text(it, color = MiPalette.Obese) }
+        ExportConsentDialog(exportVm)
         Text("轻衡  $version", Modifier.padding(top = 36.dp).align(Alignment.CenterHorizontally), color = MiPalette.Muted)
     }
 }

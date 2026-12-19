@@ -9,16 +9,16 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MeasurementDao {
-    @Query("SELECT * FROM measurements ORDER BY measuredAt DESC, id DESC")
+    @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt DESC, id DESC")
     fun observeAll(): Flow<List<MeasurementEntity>>
 
-    @Query("SELECT * FROM measurements ORDER BY measuredAt DESC, id DESC LIMIT 2")
+    @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt DESC, id DESC LIMIT 2")
     fun observeRecent(): Flow<List<MeasurementEntity>>
 
-    @Query("SELECT * FROM measurements WHERE id = :id")
+    @Query("SELECT * FROM measurements WHERE id = :id AND deletedAt IS NULL")
     fun observe(id: Long): Flow<MeasurementEntity?>
 
-    @Query("SELECT * FROM measurements ORDER BY measuredAt ASC, id ASC")
+    @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt ASC, id ASC")
     suspend fun allChronological(): List<MeasurementEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -30,6 +30,27 @@ interface MeasurementDao {
     @Update
     suspend fun update(items: List<MeasurementEntity>)
 
-    @Query("DELETE FROM measurements WHERE id = :id")
-    suspend fun delete(id: Long)
+    @Query("SELECT * FROM measurements ORDER BY id")
+    suspend fun archiveRows(): List<MeasurementEntity>
+
+    @Query("SELECT * FROM measurements WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    fun observeTrash(): Flow<List<MeasurementEntity>>
+
+    @Query("SELECT * FROM measurements WHERE id = :id")
+    suspend fun byId(id: Long): MeasurementEntity?
+
+    @Query("UPDATE measurements SET deletedAt = :now WHERE id = :id AND deletedAt IS NULL")
+    suspend fun trash(id: Long, now: Long): Int
+
+    @Query("UPDATE measurements SET deletedAt = NULL WHERE id = :id AND deletedAt IS NOT NULL")
+    suspend fun restore(id: Long): Int
+
+    @Query("DELETE FROM measurements WHERE id = :id AND deletedAt IS NOT NULL")
+    suspend fun purge(id: Long): Int
+
+    @Query("DELETE FROM measurements")
+    suspend fun clearForRestore()
+
+    @Insert
+    suspend fun insertAll(rows: List<MeasurementEntity>)
 }

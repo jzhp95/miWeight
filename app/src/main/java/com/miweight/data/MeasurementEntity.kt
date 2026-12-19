@@ -51,4 +51,6 @@ data class MeasurementEntity(
     val idealWeightKg: Double? = null,
     val metabolicAge: Int? = null,
     val bodyType: String? = null,
+    val note: String? = null,
+    val deletedAt: Long? = null,
 )

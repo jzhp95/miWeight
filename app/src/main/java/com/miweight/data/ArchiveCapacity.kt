@@ -1,0 +1,53 @@
+package com.miweight.data
+
+internal class ArchiveFull : IllegalArgumentException(
+    "记录已达 50000 条或 32 MiB 上限，未保存。请先备份，再清理回收站。",
+)
+
+internal data class ArchiveUsage(val count: Int, val bytes: Long) {
+    constructor(archive: Archive) : this(archive.rows.size, ArchiveCodec.uncompressedSize(archive))
+
+    fun checked(): ArchiveUsage {
+        if (count > MAX_ROWS || bytes > MAX_BYTES) throw ArchiveFull()
+        return this
+    }
+
+    fun checkTrash(old: MeasurementEntity, deletedAt: Long) {
+        val updated = old.copy(deletedAt = deletedAt)
+        val delta = ArchiveCodec.rowSize(updated) - ArchiveCodec.rowSize(old)
+        // Never trap a legacy database already beyond the limit: it needs trash and purge.
+        if (bytes <= MAX_BYTES && bytes + delta > MAX_BYTES) {
+            throw IllegalArgumentException("回收站时间会使备份超过 32 MiB，请先清理回收站或缩短备注")
+        }
+    }
+
+    fun afterEdit(old: MeasurementEntity, updated: MeasurementEntity): ArchiveUsage {
+        val next = copy(bytes = bytes - ArchiveCodec.rowSize(old) + ArchiveCodec.rowSize(updated))
+        // Legacy databases already above the limit can still shrink.
+        return if (next.bytes <= bytes) next else next.checked()
+    }
+}
+
+// Owned by ScaleRepository under StorageGate. Count once per sync, then only the new row.
+// A generated id always occupies the same eight bytes as the placeholder.
+internal class ArchiveCapacity {
+    private var usage: ArchiveUsage? = null
+
+    fun invalidate() { usage = null }
+
+    suspend fun measure(current: suspend () -> Archive): ArchiveUsage =
+        usage ?: ArchiveUsage(current()).also { usage = it }
+
+    suspend fun insert(
+        entity: MeasurementEntity,
+        current: suspend () -> Archive,
+        persist: suspend (MeasurementEntity) -> Long,
+    ): Long {
+        val before = measure(current)
+        val next = ArchiveUsage(before.count + 1, before.bytes + ArchiveCodec.rowSize(entity)).checked()
+        invalidate() // A cancelled DAO call may have committed. Recount on the next attempt.
+        val id = persist(entity)
+        usage = if (id > 0) next else before
+        return id
+    }
+}

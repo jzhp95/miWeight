@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,7 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.miweight.data.CsvScope
 import com.miweight.data.MeasurementEntity
+import com.miweight.data.describeExport
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.floatCard
 import com.miweight.ui.theme.washBackground
@@ -43,7 +47,6 @@ fun HistoryScreen(
     vm: HistoryViewModel = viewModel(),
 ) {
     val history by vm.history.collectAsState()
-    val context = LocalContext.current
     Column(
         Modifier
             .fillMaxSize()
@@ -53,7 +56,7 @@ fun HistoryScreen(
     ) {
         PageHeader("历史记录", onBack) {
             TextButton(onClick = onAddManual) { Text("手动补录") }
-            if (history.isNotEmpty()) TextButton(onClick = { vm.export(context) }) { Text("导出") }
+            if (history.isNotEmpty()) TextButton(onClick = { vm.requestExport(history) }) { Text("导出") }
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             vm.message?.let { message ->
@@ -90,6 +93,38 @@ fun HistoryScreen(
             }
         }
     }
+    ExportConsentDialog(vm)
+}
+
+@Composable
+internal fun ExportConsentDialog(vm: HistoryViewModel) {
+    val count = vm.exportCount ?: return
+    val context = LocalContext.current
+    val described = describeExport(vm.exportScope)
+    AlertDialog(
+        onDismissRequest = vm::cancelExport,
+        title = { Text(if (vm.exportScope == CsvScope.Summary) "导出摘要" else "导出完整记录") },
+        text = {
+            Column {
+                Text("$count 条", fontSize = 16.sp)
+                Text(described.fields.joinToString("、"), Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
+                described.privacy?.let { Text(it, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Ink) }
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = { vm.chooseScope(CsvScope.Summary) }, Modifier.height(48.dp)) {
+                    Text(if (vm.exportScope == CsvScope.Summary) "摘要（当前）" else "改为摘要")
+                }
+                TextButton(onClick = { vm.chooseScope(CsvScope.Full) }, Modifier.height(48.dp)) {
+                    Text(if (vm.exportScope == CsvScope.Full) "完整记录（当前）" else "改为完整记录")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { vm.confirmExport(context) }) { Text("分享") }
+        },
+        dismissButton = {
+            TextButton(onClick = vm::cancelExport) { Text("取消") }
+        },
+    )
 }
 
 @Composable

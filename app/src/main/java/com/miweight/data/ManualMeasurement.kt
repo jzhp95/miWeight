@@ -26,6 +26,7 @@ internal class ManualMeasurement private constructor(
                 "体重需要在 1 到 250 公斤之间"
             }
 
+            require(measuredAt.year >= FIRST_YEAR) { "测量时间不能早于 1900 年" }
             val zoned = measuredAt.atZone(zone)
             require(zoned.toLocalDateTime() == measuredAt) { "该时间在当前时区不存在，请重新选择" }
             val instant = zoned.toInstant()
