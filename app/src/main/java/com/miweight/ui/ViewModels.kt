@@ -46,6 +46,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     val logs = repository.logs
     val recent = repository.recent.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val history = repository.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val goal = repository.goals.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val profile = profileStore.profile.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserProfile())
     private val loaded = MutableStateFlow(false)
     val profileLoaded = loaded.asStateFlow()

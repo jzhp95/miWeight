@@ -2,7 +2,7 @@ package com.miweight.data
 
 import android.database.Cursor
 
-// Read v1 before either ALTER TABLE runs.
+// Read v1 before either ALTER TABLE runs. Room 2 rows, including note and deletedAt, use storedMeasurement.
 internal fun Cursor.legacyRow() = MeasurementEntity(
     id = getColumnIndexOrThrow("id").let { getLong(it) },
     dedupKey = getColumnIndexOrThrow("dedupKey").let { getString(it) },
@@ -47,3 +47,57 @@ internal fun Cursor.legacyRow() = MeasurementEntity(
     metabolicAge = getColumnIndexOrThrow("metabolicAge").let { if (isNull(it)) null else getInt(it) },
     bodyType = getColumnIndexOrThrow("bodyType").let { if (isNull(it)) null else getString(it) },
 )
+
+internal fun Cursor.storedMeasurement(): MeasurementEntity {
+    fun index(name: String) = getColumnIndexOrThrow(name)
+    fun text(name: String): String? = index(name).let { if (isNull(it)) null else getString(it) }
+    fun longOrNull(name: String): Long? = index(name).let { if (isNull(it)) null else getLong(it) }
+    fun intOrNull(name: String): Int? = index(name).let { if (isNull(it)) null else getInt(it) }
+    fun doubleOrNull(name: String): Double? = index(name).let { if (isNull(it)) null else getDouble(it) }
+    return MeasurementEntity(
+        id = getLong(index("id")),
+        dedupKey = getString(index("dedupKey")),
+        recordedAt = getLong(index("recordedAt")),
+        measuredAt = getLong(index("measuredAt")),
+        scaleTimeValid = getInt(index("scaleTimeValid")) != 0,
+        deviceAddress = getString(index("deviceAddress")),
+        deviceName = getString(index("deviceName")),
+        source = getString(index("source")),
+        rssi = intOrNull("rssi"),
+        weightKg = getDouble(index("weightKg")),
+        weightNative = getDouble(index("weightNative")),
+        weightRaw = getInt(index("weightRaw")),
+        unit = getString(index("unit")),
+        impedance = intOrNull("impedance"),
+        stabilized = getInt(index("stabilized")) != 0,
+        control0 = getInt(index("control0")),
+        control1 = getInt(index("control1")),
+        rawHex = getString(index("rawHex")),
+        sex = text("sex"),
+        ageYears = intOrNull("ageYears"),
+        heightCm = doubleOrNull("heightCm"),
+        bmi = doubleOrNull("bmi"),
+        bmiLabel = text("bmiLabel"),
+        bodyFat = doubleOrNull("bodyFat"),
+        bodyFatLabel = text("bodyFatLabel"),
+        fatMassKg = doubleOrNull("fatMassKg"),
+        fatVsIdealKg = doubleOrNull("fatVsIdealKg"),
+        water = doubleOrNull("water"),
+        waterLabel = text("waterLabel"),
+        muscleKg = doubleOrNull("muscleKg"),
+        musclePercent = doubleOrNull("musclePercent"),
+        boneKg = doubleOrNull("boneKg"),
+        boneLabel = text("boneLabel"),
+        lbmKg = doubleOrNull("lbmKg"),
+        visceralFat = doubleOrNull("visceralFat"),
+        visceralLabel = text("visceralLabel"),
+        bmr = doubleOrNull("bmr"),
+        protein = doubleOrNull("protein"),
+        proteinLabel = text("proteinLabel"),
+        idealWeightKg = doubleOrNull("idealWeightKg"),
+        metabolicAge = intOrNull("metabolicAge"),
+        bodyType = text("bodyType"),
+        note = text("note"),
+        deletedAt = longOrNull("deletedAt"),
+    )
+}

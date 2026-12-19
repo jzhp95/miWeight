@@ -26,6 +26,11 @@ internal data class ArchiveUsage(val count: Int, val bytes: Long) {
         // Legacy databases already above the limit can still shrink.
         return if (next.bytes <= bytes) next else next.checked()
     }
+
+    fun afterGoal(before: Goal?, after: Goal?): ArchiveUsage {
+        val next = copy(bytes = bytes + goalTailBytes(after) - goalTailBytes(before))
+        return if (next.bytes <= bytes) next else next.checked()
+    }
 }
 
 // Owned by ScaleRepository under StorageGate. Count once per sync, then only the new row.
@@ -49,5 +54,17 @@ internal class ArchiveCapacity {
         val id = persist(entity)
         usage = if (id > 0) next else before
         return id
+    }
+
+    suspend fun replaceGoal(
+        before: Goal?,
+        after: Goal?,
+        current: suspend () -> Archive,
+        persist: suspend () -> Unit,
+    ) {
+        val next = measure(current).afterGoal(before, after)
+        invalidate()
+        persist()
+        usage = next
     }
 }

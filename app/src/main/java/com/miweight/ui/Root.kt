@@ -57,6 +57,7 @@ private object Routes {
     const val DETAIL = "detail/{id}"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
+    const val GOAL = "goal"
 }
 
 @Composable
@@ -112,7 +113,7 @@ private fun ReadyRoot() {
     val current by nav.currentBackStackEntryAsState()
     val route = current?.destination?.route
     LaunchedEffect(session?.token, route == Routes.SETTINGS) {
-        if (session != null && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL) {
+        if (session != null && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
             nav.navigate(Routes.WEIGH) { launchSingleTop = true }
         }
     }
@@ -134,6 +135,7 @@ private fun ReadyRoot() {
                     onOpenHistory = { nav.navigate(Routes.HISTORY) },
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
+                    onOpenGoal = { nav.navigate(Routes.GOAL) },
                 )
             }
             composable(Routes.HISTORY) {
@@ -176,6 +178,9 @@ private fun ReadyRoot() {
             composable(Routes.SETTINGS) {
                 SettingsScreen(onBack = { nav.popBackStack() })
             }
+            composable(Routes.GOAL) {
+                GoalScreen(onBack = { nav.popBackStack() }, onManual = { nav.navigate(Routes.MANUAL) })
+            }
         }
     }
 }
@@ -190,6 +195,7 @@ private fun Journal(
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRecord: (Long) -> Unit,
+    onOpenGoal: () -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(Tab.Today) }
     val state = rememberSaveableStateHolder()
@@ -206,11 +212,11 @@ private fun Journal(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             state.SaveableStateProvider(selected.name) {
                 when (selected) {
-                    Tab.Today -> MeasureScreen(vm, history, now, onManual, onOpenProfile, onOpenRecord) {
+                    Tab.Today -> MeasureScreen(vm, history, now, onManual, onOpenProfile, onOpenRecord, onOpenGoal) {
                         selected = Tab.Trends
                     }
                     Tab.Trends -> TrendsScreen(history, now.toLocalDate(), onOpenHistory, onOpenRecord)
-                    Tab.Account -> AccountScreen(vm, history, onOpenHistory, onOpenProfile, onOpenSettings)
+                    Tab.Account -> AccountScreen(vm, history, now, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }
         }

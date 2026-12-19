@@ -24,6 +24,12 @@ import com.miweight.data.AppDatabase
 import com.miweight.data.Snapshots
 import com.miweight.data.Archive
 import com.miweight.data.ArchiveCodec
+import com.miweight.data.ConfirmedReading
+import com.miweight.data.Goal
+import com.miweight.data.checkArchiveSchedule
+import com.miweight.data.goalAfterImport
+import com.miweight.data.resolveGoalWrite
+import com.miweight.data.finishGoal
 import com.miweight.data.ArchiveCapacity
 import com.miweight.data.ArchiveFull
 import com.miweight.data.ArchiveUsage
@@ -126,6 +132,7 @@ class ScaleRepository internal constructor(
     private val journal: RestoreJournal,
 ) {
     private val dao = db.measurementDao()
+    private val goalsDao = db.goalDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val metricsLock = StorageGate()
     private val capacity = ArchiveCapacity()
@@ -159,6 +166,7 @@ class ScaleRepository internal constructor(
     val saved: SharedFlow<SavedMeasurement> = _saved.asSharedFlow()
     val history: Flow<List<MeasurementEntity>> = dao.observeAll()
     val recent: Flow<List<MeasurementEntity>> = dao.observeRecent()
+    val goals: Flow<Goal?> = goalsDao.observe()
 
     private var inForeground = false
     private var armed = false
@@ -303,7 +311,7 @@ class ScaleRepository internal constructor(
         check(dao.purge(id) == 1)
     }
 
-    private suspend fun currentArchive() = Archive(profileStore.profile.first(), dao.archiveRows())
+    private suspend fun currentArchive() = Archive(profileStore.profile.first(), dao.archiveRows(), goalsDao.current())
 
     private suspend fun insertChecked(entity: MeasurementEntity): Long = withContext(Dispatchers.IO) {
         if (dao.findIdByDedupKey(entity.dedupKey) != null) return@withContext -1L
@@ -320,7 +328,7 @@ class ScaleRepository internal constructor(
             if (!replace && plan.additions.isEmpty()) return@withLock
             val backup = if (replace) requireNotNull(plan.backup) { "缺少完整备份" } else null
             backup?.profile?.validateForSave()
-            val merged = if (backup != null) backup else Archive(before.profile, before.rows + plan.additions)
+            val merged = if (backup != null) backup else before.copy(rows = before.rows + plan.additions)
             val gate = capacityDecision(
                 existing = before.rows.size,
                 additions = plan.additions.size,
@@ -360,16 +368,53 @@ class ScaleRepository internal constructor(
     }
 
     private suspend fun writeAndVerify(archive: Archive, recalculate: Boolean) {
+        archive.goal?.checkArchiveSchedule(Instant.now())
         capacity.invalidate()
         db.withTransaction {
             dao.clearForRestore()
             if (archive.rows.isNotEmpty()) dao.insertAll(archive.rows)
+            val replacement = goalAfterImport(goalsDao.current(), archive.goal, replace = true)
+            if (replacement == null) goalsDao.clear() else goalsDao.upsert(replacement.copy(id = 1))
             profileStore.writeState(archive.profile, recalculate)
         }
         val stored = currentArchive()
         check(stored.rows == archive.rows.sortedBy { it.id }) { "记录校验失败" }
         check(stored.profile == archive.profile) { "资料校验失败" }
+        check(stored.goal == archive.goal?.copy(id = 1)) { "目标校验失败" }
         check(profileStore.needsRecalculation.first() == recalculate) { "重算状态校验失败" }
+    }
+
+    internal suspend fun saveGoal(
+        proposed: Goal,
+        confirmed: ConfirmedReading?,
+        baseline: Goal?,
+    ) = metricsLock.withLock {
+        val existing = goalsDao.current()
+        val now = Instant.now()
+        val latest = dao.latestOnOrBefore(now.toEpochMilli())
+        val resolved = resolveGoalWrite(
+            existing,
+            proposed,
+            latest,
+            now,
+            ZoneId.systemDefault(),
+            confirmed,
+            baseline,
+        )
+        capacity.replaceGoal(existing, resolved, ::currentArchive) {
+            goalsDao.upsert(resolved)
+        }
+    }
+
+    internal suspend fun endGoal(confirmed: Boolean) = metricsLock.withLock {
+        val current = goalsDao.current()
+        val (remaining, _) = finishGoal(confirmed, current, emptyList())
+        if (confirmed) {
+            check(remaining == null)
+            capacity.replaceGoal(current, null, ::currentArchive) {
+                goalsDao.clear()
+            }
+        }
     }
 
     internal suspend fun edit(original: MeasurementEntity, entry: ManualMeasurement?, note: String?) =
@@ -413,12 +458,14 @@ class ScaleRepository internal constructor(
         }
     }
 
-    private suspend fun recalculated(rows: List<MeasurementEntity>, profile: UserProfile) =
-        withContext(Dispatchers.Default) {
+    private suspend fun recalculated(rows: List<MeasurementEntity>, profile: UserProfile): List<MeasurementEntity> {
+        val goal = goalsDao.current()
+        return withContext(Dispatchers.Default) {
             val updated = rows.map { MeasurementMapper.applyMetrics(it, profile) }
-            ArchiveUsage(Archive(profile, updated)).checked()
+            ArchiveUsage(Archive(profile, updated, goal)).checked()
             updated
         }
+    }
 
     private suspend fun refreshMetricsIfNeeded(): UserProfile {
         val profile = profileStore.profile.first()

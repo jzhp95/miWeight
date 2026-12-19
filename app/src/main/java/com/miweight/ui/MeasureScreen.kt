@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.miweight.R
 import com.miweight.data.MeasurementEntity
+import com.miweight.data.firstCurrent
+import com.miweight.data.progress
+import com.miweight.data.toCentiKg
 import com.miweight.ui.theme.MiPalette
 import java.time.Instant
 import java.time.LocalDateTime
@@ -53,10 +56,12 @@ internal fun MeasureScreen(
     onManual: () -> Unit,
     onProfile: () -> Unit,
     onRecord: (Long) -> Unit,
+    onGoal: () -> Unit,
     onTrends: () -> Unit,
 ) {
     val today = now.toLocalDate()
     val profile by vm.profile.collectAsState()
+    val goal by vm.goal.collectAsState()
     val latest = history.firstOrNull()
     val part = latest?.measuredAt?.dayPart()
     val previous = remember(history) { history.asSequence().drop(1).firstOrNull { it.measuredAt.dayPart() == part } }
@@ -97,6 +102,21 @@ internal fun MeasureScreen(
                         color = MiPalette.Selected, fontWeight = FontWeight.Medium, fontSize = 18.sp)
                     Text("较上次${part.label}", Modifier.padding(start = 12.dp), color = MiPalette.Muted, fontSize = 14.sp)
                 }
+            }
+        }
+        val activeGoal = goal
+        if (activeGoal != null) {
+            val zone = ZoneId.systemDefault()
+            val freshest = maxOf(now, LocalDateTime.now(zone))
+            val current = firstCurrent(history, freshest.atZone(zone).toInstant().toEpochMilli())
+            val progress = activeGoal.progress(current?.weightKg?.toCentiKg(), freshest.toLocalDate())
+            Row(
+                Modifier.clickable { onGoal() }.then(inset).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(progress.label, color = MiPalette.Selected, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                Spacer(Modifier.weight(1f))
+                Icon(Icons.Outlined.ChevronRight, "查看体重目标", tint = MiPalette.Muted)
             }
         }
         Landscape(week, onTrends)

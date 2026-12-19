@@ -1,0 +1,88 @@
+package com.miweight.ui
+import androidx.lifecycle.SavedStateHandle
+import com.miweight.data.*
+import java.time.*
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.*
+import org.junit.Test
+
+class GoalProbeTest {
+    private val now = Instant.parse("2026-06-01T23:59:55Z")
+    private val day = LocalDate.of(2026,6,1)
+    private val goal = Goal(now.toEpochMilli(),8000,7500)
+    private val sample = MeasurementMapper.toManualEntity(
+        ManualMeasurement.parse("80",day.atTime(8,0),now,ZoneOffset.UTC), UserProfile(),now.toEpochMilli()
+    ).copy(id=1)
+    private fun form() = GoalForm(SavedStateHandle()).apply {
+        bind(null,listOf(sample),now,ZoneOffset.UTC)
+        editTarget("75")
+    }
+    @Test fun retryButtonAvailableAfterFailure() {
+        val f=form()
+        assertNotNull(f.beginSave())
+        f.fail("保存失败，请重试")
+        assertTrue(f.state().canSave)
+    }
+    @Test fun newGoalCannotUseYesterdayForDeadlineCheck() {
+        val f=form()
+        f.editDeadline(day.plusDays(1).toEpochDay())
+        val proposed=f.beginSave()!!
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveGoalWrite(null,proposed,sample,now.plusSeconds(10),ZoneOffset.UTC)
+        }
+    }
+    @Test fun progressDoesNotAnnounceCompletionTooSoon() {
+        val p=goal.progress(7501,day)
+        assertFalse(p.reached)
+        assertTrue(p.percent!! < 100)
+    }
+    private fun read(g:Goal):Archive {
+        val out=ByteArrayOutputStream()
+        ArchiveCodec.write(Archive(UserProfile(),listOf(sample),g),out)
+        return ArchiveCodec.read(out.toByteArray().inputStream(),now)
+    }
+    @Test fun impossibleDeadlineRejected() {
+        assertThrows(IllegalArgumentException::class.java){ read(goal.copy(deadlineEpochDay=Long.MAX_VALUE)) }
+    }
+    @Test fun deadlineBeforeCreationRejected() {
+        assertThrows(IllegalArgumentException::class.java){ read(goal.copy(deadlineEpochDay=day.minusDays(5).toEpochDay())) }
+    }
+    @Test fun futureStartRejected() {
+        assertThrows(IllegalArgumentException::class.java){ read(goal.copy(startAt=now.plusSeconds(3600).toEpochMilli())) }
+    }
+    @Test fun endClearsDraft() {
+        val f=GoalForm(SavedStateHandle())
+        f.bind(goal,listOf(sample),now,ZoneOffset.UTC)
+        f.bind(null,listOf(sample),now,ZoneOffset.UTC)
+        assertTrue(f.state().draft.targetText.isEmpty())
+    }
+    @Test fun requireReviewAfterProcessRecreation() {
+        val handle=SavedStateHandle()
+        val f=GoalForm(handle)
+        f.bind(null,listOf(sample),now,ZoneOffset.UTC)
+        f.editTarget("75")
+        val second=sample.copy(id=2,weightKg=79.0,measuredAt=now.toEpochMilli())
+        val reopened=GoalForm(handle)
+        reopened.bind(null,listOf(sample,second),now,ZoneOffset.UTC)
+        assertTrue(reopened.state().needsReview)
+    }
+    @Test fun validExpiredGoalRoundtrip() {
+        val g=goal.copy(startAt=now.minusSeconds(86400*10).toEpochMilli(),deadlineEpochDay=day.minusDays(2).toEpochDay())
+        assertEquals(g,read(g).goal)
+    }
+    @Test fun acceptedGoalCanCrashProgress() {
+        val g=read(goal.copy(deadlineEpochDay=Long.MAX_VALUE)).goal!!
+        assertThrows(DateTimeException::class.java){ g.progress(7800,day) }
+    }
+    @Test fun goalMustNotPushAtLimitArchiveOverCap() {
+        val rows=List(1024){sample.copy(id=it+1L,dedupKey="k$it",rawHex="a".repeat(32000))}
+        val base=Archive(UserProfile(),rows)
+        val pad=MAX_BYTES-ArchiveCodec.uncompressedSize(base).toInt()
+        val full=base.copy(rows=rows.mapIndexed{i,r->r.copy(rawHex=r.rawHex+"a".repeat(pad/1024+if(i<pad%1024)1 else 0))})
+        assertEquals(MAX_BYTES.toLong(),ArchiveCodec.uncompressedSize(full))
+        val accepted=resolveGoalWrite(null, goal, sample, now, ZoneOffset.UTC)
+        val modified=full.copy(goal=accepted)
+        println("overBy="+(ArchiveCodec.uncompressedSize(modified)-MAX_BYTES))
+        ArchiveCodec.write(modified,ByteArrayOutputStream())
+    }
+}

@@ -7,6 +7,9 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+internal const val LATEST_ON_OR_BEFORE =
+    "SELECT * FROM measurements WHERE deletedAt IS NULL AND measuredAt <= :nowMillis ORDER BY measuredAt DESC, id DESC LIMIT 1"
+
 @Dao
 interface MeasurementDao {
     @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt DESC, id DESC")
@@ -32,6 +35,9 @@ interface MeasurementDao {
 
     @Query("SELECT * FROM measurements ORDER BY id")
     suspend fun archiveRows(): List<MeasurementEntity>
+
+    @Query(LATEST_ON_OR_BEFORE)
+    suspend fun latestOnOrBefore(nowMillis: Long): MeasurementEntity?
 
     @Query("SELECT * FROM measurements WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeTrash(): Flow<List<MeasurementEntity>>

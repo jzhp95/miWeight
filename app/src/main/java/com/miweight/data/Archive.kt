@@ -2,21 +2,34 @@ package com.miweight.data
 
 import com.miweight.protocol.Sex
 import java.io.*
-import java.time.LocalDate
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-internal data class Archive(val profile: UserProfile, val rows: List<MeasurementEntity>)
+internal data class Archive(
+    val profile: UserProfile,
+    val rows: List<MeasurementEntity>,
+    val goal: Goal? = null,
+    val format: String = ARCHIVE_VERSION,
+)
 
 internal const val MAX_ROWS = 50000
 internal const val MAX_BYTES = 32 * 1024 * 1024
-internal const val ARCHIVE_VERSION = "QINGHENG/1"
+internal const val ARCHIVE_VERSION_V1 = "QINGHENG/1"
+internal const val ARCHIVE_VERSION = "QINGHENG/2"
+
+internal fun goalTailBytes(goal: Goal?): Long {
+    var size = 1L
+    if (goal == null) return size
+    size += 8 + 4 + 4 + 1
+    if (goal.deadlineEpochDay != null) size += 8
+    return size
+}
 
 // Versioned, fixed field order. No JVM object deserialization or executable content.
 internal object ArchiveCodec {
-    private const val MAGIC = ARCHIVE_VERSION
-
     // Count the exact modified UTF-8 payload without retaining a second copy in memory.
     private class Counter : OutputStream() {
         var bytes = 0L
@@ -26,7 +39,7 @@ internal object ArchiveCodec {
 
     fun uncompressedSize(archive: Archive): Long {
         val sink = Counter()
-        DataOutputStream(sink).writePayload(archive)
+        DataOutputStream(sink).writePayload(archive, ARCHIVE_VERSION)
         return sink.bytes
     }
 
@@ -43,23 +56,43 @@ internal object ArchiveCodec {
     }
 
     // Only private migration snapshots and rollback journals may contain legacy outliers.
-    fun writeLocal(archive: Archive, stream: OutputStream) {
-        DataOutputStream(BufferedOutputStream(GZIPOutputStream(stream))).use { it.writePayload(archive) }
+    fun writeLocal(archive: Archive, stream: OutputStream) = writeVersion(archive, stream, ARCHIVE_VERSION)
+
+    fun writeLegacy(archive: Archive, stream: OutputStream) {
+        require(archive.goal == null) { "旧格式快照不能写入体重目标" }
+        writeVersion(archive, stream, ARCHIVE_VERSION_V1)
     }
 
-    private fun DataOutputStream.writePayload(archive: Archive) {
-        writeUTF(MAGIC)
+    private fun writeVersion(archive: Archive, stream: OutputStream, version: String) {
+        DataOutputStream(BufferedOutputStream(GZIPOutputStream(stream))).use { it.writePayload(archive, version) }
+    }
+
+    private fun DataOutputStream.writePayload(archive: Archive, version: String) {
+        writeUTF(version)
         writeUTF(archive.profile.sex?.name.orEmpty())
         writeUTF(archive.profile.heightCm?.toString().orEmpty())
         writeUTF(archive.profile.birthday?.toString().orEmpty())
         writeInt(archive.rows.size)
         archive.rows.forEach { writeRow(it) }
+        if (version == ARCHIVE_VERSION) writeGoal(archive.goal) else require(archive.goal == null)
+    }
+
+    private fun DataOutputStream.writeGoal(goal: Goal?) {
+        writeBoolean(goal != null)
+        if (goal == null) return
+        goal.checkArchiveSchedule(Instant.now())
+        writeLong(goal.startAt)
+        writeInt(goal.startCentiKg)
+        writeInt(goal.targetCentiKg)
+        writeBoolean(goal.deadlineEpochDay != null)
+        if (goal.deadlineEpochDay != null) writeLong(goal.deadlineEpochDay)
     }
 
     fun read(stream: InputStream, now: Instant = Instant.now()): Archive {
         val archive = decode(GZIPInputStream(stream).limited(), MAX_ROWS)
-        archive.profile.validateForSave(now.atZone(java.time.ZoneId.systemDefault()).toLocalDate())
+        archive.profile.validateForSave(now.atZone(ZoneId.systemDefault()).toLocalDate())
         archive.rows.forEach { it.validateImported(now) }
+        archive.goal?.checkArchiveSchedule(now)
         return archive
     }
 
@@ -69,7 +102,8 @@ internal object ArchiveCodec {
 
     private fun decode(stream: InputStream, rowLimit: Int): Archive =
         DataInputStream(BufferedInputStream(stream)).use { input ->
-            require(input.readUTF() == MAGIC) { "不支持的备份格式" }
+            val magic = input.readUTF()
+            require(magic == ARCHIVE_VERSION || magic == ARCHIVE_VERSION_V1) { "不支持的备份格式" }
             val sex = input.readUTF().ifEmpty { null }?.let(Sex::valueOf)
             val height = input.readUTF().ifEmpty { null }?.toDouble()
             val birthday = input.readUTF().ifEmpty { null }?.let(LocalDate::parse)
@@ -84,9 +118,22 @@ internal object ArchiveCodec {
                     ids.add(row.id) && keys.add(row.dedupKey)) { "备份记录标识无效或重复" }
                 rows.add(row)
             }
+            val goal = if (magic == ARCHIVE_VERSION) input.readGoal() else null
             require(input.read() == -1)
-            Archive(UserProfile(sex, height, birthday), rows)
+            Archive(UserProfile(sex, height, birthday), rows, goal, magic)
         }
+
+    private fun DataInputStream.readGoal(): Goal? {
+        if (!readBoolean()) return null
+        val goal = Goal(
+            startAt = readLong(),
+            startCentiKg = readInt(),
+            targetCentiKg = readInt(),
+            deadlineEpochDay = if (readBoolean()) readLong() else null,
+        )
+        goal.checkArchiveShape()
+        return goal
+    }
 
     private fun DataOutputStream.optional(value: Any?) {
         writeBoolean(value != null)

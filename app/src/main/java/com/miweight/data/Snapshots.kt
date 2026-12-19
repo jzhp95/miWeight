@@ -13,12 +13,14 @@ internal class Snapshots(
         .sortedWith(compareByDescending<File> { timestamp(it) }.thenByDescending { sequence(it) })
 
     @Synchronized
-    fun save(archive: Archive, reason: String) {
+    fun save(archive: Archive, reason: String, legacy: Boolean = false) {
         dir.mkdirs()
         val file = File.createTempFile("backup-", ".tmp", dir)
         try {
-            ArchiveCodec.writeLocal(archive, file.outputStream())
-            check(ArchiveCodec.readLocal(file) == archive) { "快照校验失败" }
+            if (legacy) ArchiveCodec.writeLegacy(archive, file.outputStream())
+            else ArchiveCodec.writeLocal(archive, file.outputStream())
+            val expected = if (legacy) archive.copy(format = ARCHIVE_VERSION_V1) else archive
+            check(ArchiveCodec.readLocal(file) == expected) { "快照校验失败" }
             // Keep creation order even when wall time moves backwards. UI uses lastModified.
             val newest = list().firstOrNull()
             val now = maxOf(clock(), newest?.let(::timestamp) ?: 0L)

@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.ImportPlan
 import com.miweight.data.REPLACE_CONFIRM
+import com.miweight.data.goalTransferNote
 import com.miweight.data.label
 import com.miweight.data.originLabel
 import com.miweight.data.MeasurementEntity
@@ -156,17 +157,19 @@ private fun ImportDialog(plan: ImportPlan, busy: Boolean, dismiss: () -> Unit, a
                     Text(REPLACE_CONFIRM)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "覆盖范围：身体资料、全部记录、备注和回收站。文件 ${com.miweight.data.ARCHIVE_VERSION}，有效 $active 条，回收站 $trash 条。将清除本机 ${plan.original.rows.size} 条。",
+                        "覆盖范围：身体资料、全部记录、备注、回收站和体重目标。文件 ${backup.format}，有效 $active 条，回收站 $trash 条。将清除本机 ${plan.original.rows.size} 条。",
                         fontSize = 14.sp,
                     )
+                    Hint(goalTransferNote(replace = true, incoming = backup.goal))
                 }
             } else {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     item {
-                        Text(if (backup != null) "文件 ${com.miweight.data.ARCHIVE_VERSION}" else "CSV")
+                        Text(if (backup != null) "文件 ${backup.format}" else "CSV")
                         Text("有效 $active · 回收站 $trash")
                         Text("将新增 ${plan.additions.size} · 跳过 $skipped（重复 ${plan.duplicates} · 冲突 ${plan.conflicts.size} · 异常 ${plan.errors.size}）")
                         profileDelta(plan.original.profile, backup?.profile)?.let { Hint(it) }
+                        Hint(goalTransferNote(replace = false, incoming = backup?.goal))
                         if (plan.ignoredColumns.isNotEmpty()) {
                             Hint("未参与比对的列：${plan.ignoredColumns.joinToString("、")}")
                         }
