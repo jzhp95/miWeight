@@ -29,12 +29,13 @@ class ScaleSession(
 ) {
     interface Listener {
         fun onLog(message: String)
-        fun onFrame(frame: ScaleFrame, source: String)
+        fun onFrame(frame: ScaleFrame, source: String, counted: Boolean = true)
         fun onInfo(info: DeviceInfo)
         fun onProgress(message: String)
         fun onHistoryReady(onStored: (Boolean) -> Unit)
         fun onFinished(message: String)
-        fun onFailed(message: String)
+        fun onFailed(message: String, retryable: Boolean)
+        fun onCount(count: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -67,7 +68,7 @@ class ScaleSession(
 
     private val connectTimeout = Runnable {
         if (!servicesReady && !finished) {
-            shutdown(false, "连接超时。请踩一下秤点亮屏幕后再试")
+            shutdown(false, "连接超时。请踩一下秤点亮屏幕后再试", retryable = true)
         }
     }
 
@@ -96,7 +97,7 @@ class ScaleSession(
             main.postDelayed(sessionTimeout, 120_000)
             try {
                 gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-                if (gatt == null) shutdown(false, "系统没有接受连接")
+                if (gatt == null) shutdown(false, "系统没有接受连接", retryable = true)
             } catch (_: SecurityException) {
                 shutdown(false, "没有蓝牙连接权限")
             }
@@ -105,7 +106,7 @@ class ScaleSession(
 
     fun close() {
         main.post {
-            if (!finished) shutdown(true, "已停止同步")
+            if (!finished) shutdown(false, "已停止同步")
         }
     }
 
@@ -122,8 +123,8 @@ class ScaleSession(
                             shutdown(false, "没有蓝牙连接权限")
                         }
                     }
-                    newState == BluetoothProfile.STATE_DISCONNECTED -> shutdown(false, gattError(status))
-                    status != BluetoothGatt.GATT_SUCCESS -> shutdown(false, gattError(status))
+                    newState == BluetoothProfile.STATE_DISCONNECTED -> shutdown(false, gattError(status), retryable = !stopReceived)
+                    status != BluetoothGatt.GATT_SUCCESS -> shutdown(false, gattError(status), retryable = !stopReceived)
                 }
             }
         }
@@ -132,7 +133,7 @@ class ScaleSession(
             main.post {
                 if (finished) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    shutdown(false, "读取秤的服务失败")
+                    shutdown(false, "读取秤的服务失败", retryable = true)
                     return@post
                 }
                 servicesReady = true
@@ -261,11 +262,11 @@ class ScaleSession(
                     if (age != null && age in -120_000..180_000) {
                         listener.onFrame(frame, MeasureSource.LIVE)
                     } else if (frame.shouldPersist(fromHistory = true)) {
-                        listener.onFrame(frame, MeasureSource.HISTORY)
+                        listener.onFrame(frame, MeasureSource.HISTORY, counted = false)
                     }
                 }
                 is ScaleNotify.Chunk -> appendLegacyRecords(weightBuffer, parsed.bytes) { frame ->
-                    if (frame.shouldPersist(fromHistory = true)) listener.onFrame(frame, MeasureSource.HISTORY)
+                    if (frame.shouldPersist(fromHistory = true)) listener.onFrame(frame, MeasureSource.HISTORY, counted = false)
                 }
                 else -> Unit
             }
@@ -278,6 +279,7 @@ class ScaleSession(
             ScaleNotify.Stop -> onStop()
             is ScaleNotify.Count -> {
                 expectedCount = parsed.count
+                listener.onCount(parsed.count)
                 listener.onLog("秤里有 ${parsed.count} 条记录")
                 listener.onProgress(if (parsed.count == 0) "秤里没有记录" else "正在接收 ${parsed.count} 条")
             }
@@ -303,7 +305,7 @@ class ScaleSession(
         idleArmed = false
         main.removeCallbacks(idle)
         val expected = expectedCount
-        if (historyBuffer.size() > 0 || (expected != null && receivedCount < expected)) {
+        if (historyBuffer.size() > 0 || (expected != null && receivedCount != expected)) {
             shutdown(false, "秤内记录接收不完整，请重试")
             return
         }
@@ -388,6 +390,9 @@ class ScaleSession(
         val started = try {
             startOp(current, op)
         } catch (_: SecurityException) {
+            shutdown(false, "没有蓝牙连接权限")
+            return
+        } catch (_: IllegalStateException) {
             false
         }
         if (!started) complete(success = false)
@@ -457,7 +462,7 @@ class ScaleSession(
         main.postDelayed(idle, 12_000)
     }
 
-    private fun shutdown(success: Boolean, message: String) {
+    private fun shutdown(success: Boolean, message: String, retryable: Boolean = false) {
         if (finished) return
         finished = true
         main.removeCallbacks(connectTimeout)
@@ -466,7 +471,7 @@ class ScaleSession(
         main.removeCallbacks(watchdog)
         queue.clear()
         busy = false
-        if (success) listener.onFinished(message) else listener.onFailed(message)
+        if (success) listener.onFinished(message) else listener.onFailed(message, retryable && receivedCount == 0 && historyBuffer.size() == 0)
         try {
             gatt?.disconnect()
         } catch (_: SecurityException) {

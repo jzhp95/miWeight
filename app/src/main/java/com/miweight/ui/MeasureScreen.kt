@@ -235,11 +235,13 @@ internal fun ScaleButton(vm: MeasureViewModel, showLabel: Boolean = false) {
                 Text(when {
                     missing.isNotEmpty() -> "请允许蓝牙扫描和连接，以接收称重记录。"
                     !status.bluetoothOn -> "请打开手机蓝牙。"
+                    sync.running -> "正在与体脂秤通信，请保持应用在前台"
                     nearest != null -> nearest.name
-                    status.listening -> "轻踩秤面唤醒体脂秤，赤脚站稳即可记录。"
+                    status.listening -> "正在扫描附近的体脂秤。轻踩秤面唤醒，赤脚站稳即可记录。"
                     else -> status.message
                 })
-                if (sync.message.isNotBlank()) Text(sync.message)
+                if (sync.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (sync.message.isNotBlank()) Text(sync.message, color = MiPalette.Selected)
             }
         },
         confirmButton = {
@@ -254,7 +256,8 @@ internal fun ScaleButton(vm: MeasureViewModel, showLabel: Boolean = false) {
                     enable.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                 }) { Text("打开蓝牙") }
                 nearest != null -> TextButton(onClick = { vm.sync(nearest.address) }) { Text("同步秤中记录") }
-                else -> TextButton(onClick = vm::start) { Text("重新扫描") }
+                !status.listening -> TextButton(onClick = vm::start) { Text("重新扫描") }
+                else -> Unit
             }
         },
         dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },

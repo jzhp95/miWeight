@@ -89,7 +89,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             Text(
                 listOfNotNull(
                     if (manual) null else if (item.scaleTimeValid) "时间来自秤" else "时间来自手机",
-                    item.source,
+                    if (manual) item.measurementStatus() else item.source,
                     if (item.unit != "KG" && item.unit != "kg") "${item.weightNative.digits(2)} ${item.unitLabel()}" else null,
                 ).joinToString("  ·  "),
                 Modifier.padding(top = 12.dp), color = MiPalette.Muted, fontSize = 13.sp,

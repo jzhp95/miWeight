@@ -83,7 +83,7 @@ private fun LegendValue(label: String, value: Double, color: Color) {
 internal fun ReportMetrics(item: MeasurementEntity) {
     val sex = Sex.entries.find { it.name == item.sex }
     if (item.bodyFat == null && item.muscleKg == null && item.water == null) {
-        Text("本次未测得身体组成", Modifier.padding(vertical = 16.dp), color = MiPalette.Muted)
+        Text(item.measurementStatus(), Modifier.padding(vertical = 16.dp), color = MiPalette.Muted)
         item.bmi?.let { Text("BMI   ${it.digits(1)}   ${item.bmiLabel.orEmpty()}") }
         return
     }

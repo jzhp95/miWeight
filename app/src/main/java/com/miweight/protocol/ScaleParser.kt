@@ -52,9 +52,23 @@ data class ScaleFrame(
         return "$address|$timePart|$weightRaw|${impedance ?: -1}|${unit.name}"
     }
 
+    val invalidImpedance: Boolean
+        get() = control1 and 0x02 != 0 && impedance !in 1..3000
+
+    // A live reading can use the phone clock. An offline record cannot be dated by arrival.
+    fun atReception(now: Long, fromHistory: Boolean): ScaleFrame? {
+        if (!removed && (!weightKg.isFinite() || weightKg > 250.0)) return null
+        val time = measuredAtMillis
+        if (time == null || time > now) {
+            if (fromHistory) return null
+            return copy(timeValid = false)
+        }
+        return this
+    }
+
     fun shouldPersist(fromHistory: Boolean): Boolean {
         if (!stabilized || removed || weightKg !in 1.0..250.0) return false
-        if (fromHistory && !timeValid) return false
+        if (fromHistory && (measuredAtMillis == null || invalidImpedance)) return false
         return true
     }
 }

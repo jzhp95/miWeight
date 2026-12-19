@@ -108,7 +108,8 @@ fun WeighScreen(
             Text(
                 when {
                     done && current.duplicate -> "与上次相同，未重复记录"
-                    done && current.impedance == null -> "已记录体重"
+                    done && current.impedance == null -> "已记录体重，未测得有效阻抗"
+                    done && current.metrics?.bodyFatPercent == null -> "已记录体重和阻抗，暂无体脂率"
                     done -> "测量完成，可以下秤了"
                     current.waitingForImpedance -> "正在读取体脂，请站稳"
                     else -> "请保持站立"

@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementEntity
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.floatCard
@@ -117,10 +116,6 @@ private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = M
 
 @Composable
 private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
-    val detail = item.source.takeIf { it == ManualMeasurement.SOURCE }
-        ?: item.bodyFat?.let { "体脂 ${it.digits(1)}%" }
-        ?: item.impedance?.let { "阻抗 $it Ω" }
-        ?: item.bmi?.let { "BMI ${it.digits(1)}" }
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 4.dp)) {
         Row(
             Modifier
@@ -130,14 +125,12 @@ private fun HistoryRow(item: MeasurementEntity, onClick: () -> Unit) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(item.measuredAt.asDateTime(), color = MiPalette.Ink, fontSize = 15.sp)
-                if (detail != null) {
-                    Text(
-                        detail,
-                        modifier = Modifier.padding(top = 2.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                    )
-                }
+                Text(
+                    item.measurementStatus(),
+                    modifier = Modifier.padding(top = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                )
             }
             Text("${item.weightKg.digits(2)} kg", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         }

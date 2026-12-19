@@ -140,8 +140,11 @@ class ScaleRepository(
     private var inForeground = false
     private var listenRequested = false
     private var syncing = false
-    private var savedDuringSync = 0
-    private var historySaveFailed = false
+    private var progress = SyncProgress()
+    private var reconnectJob: Job? = null
+    private var reconnects = 0
+    private var cancelled = false
+    private var scanFailures = 0
     private var scanCallback: ScanCallback? = null
     private var session: ScaleSession? = null
     private var restartJob: Job? = null
@@ -166,11 +169,11 @@ class ScaleRepository(
             events.trySend(Event.Log(message))
         }
 
-        override fun onFrame(frame: ScaleFrame, source: String) {
+        override fun onFrame(frame: ScaleFrame, source: String, counted: Boolean) {
             val address = sessionAddress ?: return
             val known = devices[address]
             val device = known ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
-            events.trySend(Event.Frame(frame, source, device))
+            events.trySend(Event.Frame(frame, source, device, counted))
         }
 
         override fun onInfo(info: DeviceInfo) {
@@ -189,8 +192,12 @@ class ScaleRepository(
             events.trySend(Event.SyncEnded(true, message))
         }
 
-        override fun onFailed(message: String) {
-            events.trySend(Event.SyncEnded(false, message))
+        override fun onCount(count: Int) {
+            events.trySend(Event.Count(count))
+        }
+
+        override fun onFailed(message: String, retryable: Boolean) {
+            events.trySend(Event.SyncEnded(false, message, retryable))
         }
     }
 
@@ -203,15 +210,17 @@ class ScaleRepository(
                 if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
                 val on = bluetoothAdapter()?.isEnabled == true
                 if (!on) {
+                    cancelSync()
+                    restartJob?.cancel()
                     main.post {
                         stopScanInternal()
                         devices.clear()
                         publishNearbyDevices()
                     }
                 } else if (listenRequested) {
-                    ensureScan()
+                    startListening()
                 }
-                _status.update { it.copy(bluetoothOn = on, message = if (on) it.message else "蓝牙已关闭") }
+                _status.update { it.copy(listening = on && it.listening, bluetoothOn = on, message = if (on) it.message else "蓝牙已关闭") }
             }
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -228,7 +237,9 @@ class ScaleRepository(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    if (event is Event.Frame && event.source == MeasureSource.HISTORY) historySaveFailed = true
+                    if (event is Event.Frame && event.counted && event.source == MeasureSource.HISTORY) {
+                        updateProgress(progress.copy(failed = progress.failed + 1))
+                    }
                     appendLog("处理失败：${error.message ?: error.javaClass.simpleName}")
                 }
             }
@@ -308,6 +319,8 @@ class ScaleRepository(
     fun startListening() {
         if (!inForeground) return
         listenRequested = true
+        scanFailures = 0
+        if (scanCallback == null) restartJob?.cancel()
         if (!prepareRadio()) {
             val adapter = bluetoothAdapter()
             val waitingForRadio = adapter != null && !adapter.isEnabled && hasScanPermission()
@@ -320,7 +333,7 @@ class ScaleRepository(
     fun stopListening() {
         listenRequested = false
         restartJob?.cancel()
-        session?.close()
+        cancelSync()
         main.post { stopScanInternal() }
         _status.value = ListenStatus(
             listening = false,
@@ -330,7 +343,7 @@ class ScaleRepository(
     }
 
     fun syncHistory(address: String) {
-        if (syncing) return
+        if (syncing || !inForeground) return
         val adapter = bluetoothAdapter()
         if (adapter == null || !adapter.isEnabled) {
             _sync.value = SyncStatus(false, "请先打开蓝牙")
@@ -347,18 +360,31 @@ class ScaleRepository(
             return
         }
         syncing = true
-        savedDuringSync = 0
-        historySaveFailed = false
+        progress = SyncProgress()
+        cancelled = false
+        reconnects = 0
         sessionAddress = address
         restartJob?.cancel()
         main.post { stopScanInternal() }
         _sync.value = SyncStatus(true, "正在连接 ${known.name}")
-        val remote = adapter.getRemoteDevice(address)
-        session = ScaleSession(app, remote, known.name, sessionListener).also { it.start() }
+        connect(known)
+    }
+
+    private fun connect(device: ScaleDevice) {
+        val adapter = bluetoothAdapter()
+        if (!inForeground || cancelled || adapter?.isEnabled != true || !hasConnectPermission()) {
+            finishSync(false, "同步中断，请检查蓝牙和权限")
+            return
+        }
+        val remote = adapter.getRemoteDevice(device.address)
+        session = ScaleSession(app, remote, device.name, sessionListener).also { it.start() }
     }
 
     fun cancelSync() {
-        session?.close()
+        if (!syncing) return
+        cancelled = true
+        reconnectJob?.cancel()
+        if (session == null) finishSync(false, "已停止同步") else session?.close()
     }
 
     fun dismissWeigh() {
@@ -376,35 +402,46 @@ class ScaleRepository(
     private suspend fun handle(event: Event) {
         when (event) {
             is Event.Seen -> {
+                if (!listenRequested || syncing || !_status.value.bluetoothOn) return
                 remember(event.device)
                 val frame = event.frame ?: return
                 accept(frame, MeasureSource.BROADCAST, event.device)
             }
-            is Event.Frame -> accept(event.frame, event.source, event.device)
+            is Event.Count -> updateProgress(progress.copy(expected = event.count))
+            is Event.Frame -> {
+                if (event.source != MeasureSource.HISTORY) {
+                    accept(event.frame, event.source, event.device)
+                    return
+                }
+                val now = System.currentTimeMillis()
+                val frame = event.frame.atReception(now, fromHistory = true)
+                val next = when {
+                    frame == null || !frame.shouldPersist(true) -> progress.copy(rejected = progress.rejected + 1)
+                    storeFrame(frame, event.source, event.device, now, hold = false) -> progress.copy(saved = progress.saved + 1)
+                    else -> progress.copy(duplicates = progress.duplicates + 1)
+                }
+                if (event.counted) updateProgress(next)
+            }
             is Event.WeightTimeout -> {
                 if (pendingWeightOnly === event.pending) finishPending(event.pending)
             }
-            is Event.HistoryReady -> event.onStored(!historySaveFailed)
+            is Event.HistoryReady -> event.onStored(!cancelled && progress.canConfirm)
             is Event.Info -> _info.value = event.info
             is Event.Progress -> _sync.value = SyncStatus(true, event.message)
             is Event.Log -> appendLog(event.message)
-            is Event.SyncEnded -> finishSync(event.success, event.message)
+            is Event.SyncEnded -> onSyncEnded(event)
         }
     }
 
-    private suspend fun accept(frame: ScaleFrame, source: String, device: ScaleDevice) {
-        val receivedAt = System.currentTimeMillis()
-        val fromHistory = source == MeasureSource.HISTORY
-        val persist = frame.shouldPersist(fromHistory)
-        if (fromHistory) {
-            if (persist) {
-                storeFrame(frame, source, device, receivedAt, hold = false)
-            } else {
-                historySaveFailed = true
-            }
-            return
-        }
+    private fun updateProgress(next: SyncProgress) {
+        progress = next
+        _sync.value = SyncStatus(true, "正在同步\n" + next.summary())
+    }
 
+    private suspend fun accept(raw: ScaleFrame, source: String, device: ScaleDevice) {
+        val receivedAt = System.currentTimeMillis()
+        val frame = raw.atReception(receivedAt, fromHistory = false) ?: return
+        val persist = frame.shouldPersist(fromHistory = false)
         val showLive = frame.measuredAtMillis?.let { receivedAt - it < 3 * 60_000 } ?: true
         if (!showLive) {
             if (persist && frame.impedance != null) storeFrame(frame, source, device, receivedAt, hold = false)
@@ -433,7 +470,8 @@ class ScaleRepository(
         completedWeighing = null
 
         val pending = pendingWeightOnly
-        if (pending?.device?.address == device.address) {
+        if (pending != null && pending.device.address != device.address) return
+        if (pending != null) {
             if (!persist && kotlin.math.abs(frame.weightKg - pending.frame.weightKg) < 2.0) return
             if (persist && frame.impedance == null && frame.weightRaw == pending.frame.weightRaw && frame.unit == pending.frame.unit) return
         }
@@ -478,7 +516,7 @@ class ScaleRepository(
         device: ScaleDevice,
         receivedAt: Long,
         hold: Boolean,
-    ) {
+    ): Boolean {
         val (profile, entity, id) = metricsLock.withLock {
             val profile = refreshMetricsIfNeeded()
             val entity = MeasurementMapper.toEntity(
@@ -493,17 +531,16 @@ class ScaleRepository(
             Triple(profile, entity, dao.insert(entity))
         }
         val saved = id > 0
-        if (saved && syncing && source == MeasureSource.HISTORY) savedDuringSync += 1
         if (saved) {
             val impedanceText = frame.impedance?.let { "，阻抗 $it Ω" }.orEmpty()
             appendLog("已保存 ${String.format(Locale.getDefault(), "%.2f", entity.weightKg)} kg$impedanceText（$source）")
             _saved.tryEmit(SavedMeasurement(id, entity.weightKg))
         }
-        if (!hold) return
+        if (!hold) return saved
         completedWeighing = CompletedWeighing(
             device.address, frame.weightKg, SystemClock.elapsedRealtime(), frame.measuredAtMillis,
         )
-        if (ignoreUntilOff) return
+        if (ignoreUntilOff) return saved
 
         val metrics = metricsFor(profile, entity.measuredAt, frame.weightKg, frame.impedance)
         _live.value = liveFrom(frame, device, source, saved, duplicate = !saved, metrics = metrics)
@@ -520,6 +557,7 @@ class ScaleRepository(
             duplicate = !saved,
             token = token,
         )
+        return saved
     }
 
     private fun publishSession(frame: ScaleFrame, waitingForImpedance: Boolean) {
@@ -574,13 +612,33 @@ class ScaleRepository(
         return BodyMetrics.compute(sex, age, height, weightKg, impedance)
     }
 
+    private fun onSyncEnded(event: Event.SyncEnded) {
+        val wait = reconnectDelay(reconnects)
+        val address = sessionAddress
+        if (event.retryable && !cancelled && inForeground && wait != null && address != null) {
+            session = null
+            reconnects++
+            _sync.value = SyncStatus(true, "连接中断，准备重连（$reconnects/2）")
+            reconnectJob = scope.launch {
+                delay(wait)
+                val device = devices[address] ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
+                connect(device)
+            }
+        } else {
+            finishSync(event.success, event.message)
+        }
+    }
+
     private fun finishSync(success: Boolean, message: String) {
-        val count = savedDuringSync
         syncing = false
-        savedDuringSync = 0
         session = null
         sessionAddress = null
-        val text = if (success) "$message，新保存 $count 条" else message
+        val status = when {
+            cancelled -> "已停止同步"
+            success && !progress.canConfirm -> "同步不完整，请重试"
+            else -> message
+        }
+        val text = if (progress.processed > 0 || progress.expected != null) "$status\n${progress.summary()}" else status
         _sync.value = SyncStatus(false, text)
         appendLog(text)
         if (listenRequested) ensureScan()
@@ -636,28 +694,30 @@ class ScaleRepository(
 
     @SuppressLint("MissingPermission")
     private fun startScanInternal() {
-        if (!listenRequested || syncing || scanCallback != null) return
+        if (!listenRequested || !inForeground || syncing || scanCallback != null) return
         val adapter = bluetoothAdapter()
         if (adapter == null || !adapter.isEnabled) {
-            _status.value = ListenStatus(listenRequested, false, "请先打开蓝牙")
+            _status.value = ListenStatus(false, false, "请先打开蓝牙")
             return
         }
-        val scanner = adapter.bluetoothLeScanner ?: return
+        if (!hasScanPermission()) {
+            _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner ?: return retryScan("蓝牙扫描暂不可用")
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                onResult(result)
+                if (scanCallback === this && listenRequested && !syncing) onResult(result)
             }
 
             override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                results.forEach(::onResult)
+                if (scanCallback === this && listenRequested && !syncing) results.forEach(::onResult)
             }
 
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 scanCallback = null
-                events.trySend(Event.Log("扫描失败（$errorCode），准备重试"))
-                main.postDelayed({
-                    if (listenRequested && !syncing) startScanInternal()
-                }, 2_000)
+                retryScan("扫描失败（$errorCode）")
             }
         }
         try {
@@ -666,6 +726,12 @@ class ScaleRepository(
             } catch (_: IllegalArgumentException) {
                 scanner.startScan(emptyList(), scanSettings(legacyOnly = true), callback)
             }
+        } catch (_: IllegalArgumentException) {
+            retryScan("扫描参数不受支持")
+            return
+        } catch (_: IllegalStateException) {
+            retryScan("扫描启动失败")
+            return
         } catch (_: SecurityException) {
             _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
             return
@@ -678,10 +744,24 @@ class ScaleRepository(
             delay(20 * 60 * 1000)
             if (listenRequested && !syncing) {
                 main.post {
+                    if (scanCallback !== callback) return@post
                     stopScanInternal()
                     startScanInternal()
                 }
             }
+        }
+    }
+
+    private fun retryScan(reason: String) {
+        restartJob?.cancel()
+        if (!listenRequested || !inForeground || syncing) return
+        val wait = scanRetryDelay(++scanFailures)
+        val message = if (wait == null) "$reason，请点重新扫描" else "$reason，${wait / 1000} 秒后重试"
+        _status.value = ListenStatus(false, bluetoothAdapter()?.isEnabled == true, message)
+        appendLog(message)
+        if (wait != null) restartJob = scope.launch {
+            delay(wait)
+            startScanInternal()
         }
     }
 
@@ -691,6 +771,8 @@ class ScaleRepository(
         scanCallback = null
         try {
             bluetoothAdapter()?.bluetoothLeScanner?.stopScan(callback)
+        } catch (_: IllegalStateException) {
+            // Bluetooth was disabled while stopping the scan.
         } catch (_: SecurityException) {
         }
     }
@@ -724,6 +806,7 @@ class ScaleRepository(
 
     private fun remember(device: ScaleDevice) {
         if (!_status.value.bluetoothOn) return
+        scanFailures = 0
         devices[device.address] = device
         publishNearbyDevices()
     }
@@ -776,13 +859,14 @@ class ScaleRepository(
 
     private sealed interface Event {
         data class Seen(val device: ScaleDevice, val frame: ScaleFrame?) : Event
-        data class Frame(val frame: ScaleFrame, val source: String, val device: ScaleDevice) : Event
+        data class Count(val count: Int) : Event
+        data class Frame(val frame: ScaleFrame, val source: String, val device: ScaleDevice, val counted: Boolean) : Event
         data class WeightTimeout(val pending: PendingFrame) : Event
         data class Info(val info: DeviceInfo) : Event
         data class Progress(val message: String) : Event
         data class Log(val message: String) : Event
         data class HistoryReady(val onStored: (Boolean) -> Unit) : Event
-        data class SyncEnded(val success: Boolean, val message: String) : Event
+        data class SyncEnded(val success: Boolean, val message: String, val retryable: Boolean = false) : Event
     }
 
     private companion object {
