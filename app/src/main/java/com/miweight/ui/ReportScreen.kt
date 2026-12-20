@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,6 +49,7 @@ fun ReportScreen(
     var metric by rememberSaveable { mutableStateOf(Metric.Weight) }
     val window = vm.window
     val bundle = vm.bundle?.takeIf { it.window == window }
+    var reportPreview by remember(bundle, metric) { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -55,6 +57,11 @@ fun ReportScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
             Text(if (window?.period == ReportPeriod.Month) "月报" else "周报", fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            if (bundle != null && window != null) {
+                TextButton(onClick = {
+                    reportPreview = bundle.shareText(metric)
+                }) { Text("分享") }
+            }
         }
         when {
             window == null -> {
@@ -180,5 +187,8 @@ fun ReportScreen(
             )
         }
     }
+    }
+    reportPreview?.let { text ->
+        SharePreview("分享报告", text) { reportPreview = null }
     }
 }

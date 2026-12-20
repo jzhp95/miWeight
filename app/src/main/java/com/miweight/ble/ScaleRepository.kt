@@ -19,6 +19,8 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.miweight.data.ManualMeasurement
+import com.miweight.data.RecordTags
+import com.miweight.data.applyingEdit
 import androidx.room.withTransaction
 import com.miweight.data.AppDatabase
 import com.miweight.data.Snapshots
@@ -290,6 +292,8 @@ class ScaleRepository internal constructor(
         }
     }
 
+    fun observePair(left: Long, right: Long) = dao.observePair(left, right)
+
     fun observe(id: Long): Flow<MeasurementEntity?> = dao.observe(id)
 
     val trash = dao.observeTrash()
@@ -333,7 +337,8 @@ class ScaleRepository internal constructor(
             val gate = capacityDecision(
                 existing = before.rows.size,
                 additions = plan.additions.size,
-                encodedBytes = ArchiveCodec.uncompressedSize(merged),
+                encodedBytes = if (backup == null) ArchiveCodec.uncompressedSize(merged)
+                    else ArchiveCodec.encodedSize(backup),
                 replace = replace,
                 replacementRows = merged.rows.size,
             )
@@ -419,17 +424,18 @@ class ScaleRepository internal constructor(
         }
     }
 
-    internal suspend fun edit(original: MeasurementEntity, entry: ManualMeasurement?, note: String?) =
-        metricsLock.withLock {
+    internal suspend fun edit(
+        original: MeasurementEntity,
+        entry: ManualMeasurement?,
+        note: String?,
+        tagsMask: Int = original.tagsMask,
+    ) = metricsLock.withLock {
             require(dao.byId(original.id) == original && original.deletedAt == null) { "记录已变化，请重新打开" }
-            val edited = if (entry == null) original else {
-                require(original.source == ManualMeasurement.SOURCE && original.deviceName.isBlank())
+            if (entry != null) {
                 val conflict = dao.findIdByDedupKey(entry.dedupKey)
                 require(conflict == null || conflict == original.id) { "同一时间已有相同记录，请检查回收站和历史记录" }
-                MeasurementMapper.toManualEntity(entry, profileStore.profile.first(), original.recordedAt)
-                    .copy(id = original.id)
             }
-            val replacement = edited.copy(note = note)
+            val replacement = original.applyingEdit(entry, profileStore.profile.first(), note, tagsMask)
             withContext(Dispatchers.IO) {
                 capacity.measure(::currentArchive).afterEdit(original, replacement)
             }
@@ -437,9 +443,11 @@ class ScaleRepository internal constructor(
             dao.update(listOf(replacement))
         }
 
-    internal suspend fun addManualMeasurement(entry: ManualMeasurement, note: String?): Long = metricsLock.withLock {
+    internal suspend fun addManualMeasurement(entry: ManualMeasurement, note: String?, tagsMask: Int = 0): Long =
+        metricsLock.withLock {
         val profile = refreshMetricsIfNeeded()
-        val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis()).copy(note = note)
+        val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis())
+            .copy(note = note, tagsMask = RecordTags.checked(tagsMask))
         val id = insertChecked(entity)
         require(id > 0) { "该记录已存在，请检查历史记录或回收站" }
         id
@@ -480,8 +488,12 @@ class ScaleRepository internal constructor(
         return profile
     }
 
-    suspend fun exportCsv(scope: CsvScope, confirmed: List<MeasurementEntity>): File = withContext(Dispatchers.IO) {
-        val rows = metricsLock.withLock { dao.allChronological().asReversed() }
+    suspend fun exportCsv(
+        scope: CsvScope,
+        confirmed: List<MeasurementEntity>,
+        select: (List<MeasurementEntity>) -> List<MeasurementEntity>,
+    ): File = withContext(Dispatchers.IO) {
+        val rows = metricsLock.withLock { select(dao.allChronological().asReversed()) }
         val csv = verifiedExport(confirmed, rows, scope)
         val dir = File(app.cacheDir, "exports").apply { mkdirs() }
         val file = File.createTempFile("miweight-", ".csv", dir)

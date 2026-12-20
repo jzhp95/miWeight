@@ -68,9 +68,7 @@ class GoalArchiveTest {
     @Test
     fun v2KeepsTheV1FieldOrderAndAppendsTheGoalTail() {
         val v1 = gunzip(javaClass.classLoader.getResourceAsStream("qingheng-v1-sample.qh")!!.readBytes())
-        val v2 = gunzip(ByteArrayOutputStream().also {
-            ArchiveCodec.write(Archive(UserProfile(), listOf(row)), it)
-        }.toByteArray())
+        val v2 = gunzip(javaClass.classLoader.getResourceAsStream("qingheng-v2-nogoal.qh")!!.readBytes())
         assertEquals('1'.code.toByte(), v1[11])
         assertEquals('2'.code.toByte(), v2[11])
         assertEquals(v1.copyOfRange(12, v1.size).toList(), v2.copyOfRange(12, v2.size - 1).toList())
@@ -201,8 +199,8 @@ class GoalArchiveTest {
         assertEquals(ARCHIVE_VERSION_V1, stored.format)
         assertNull(stored.goal)
         assertEquals("备注", stored.rows.single().note)
-        assertEquals(listOf(1 to 2, 2 to 3), ROOM_MIGRATION_STEPS)
-        assertEquals(3, ROOM_VERSION)
+        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4), ROOM_MIGRATION_STEPS)
+        assertEquals(4, ROOM_VERSION)
         assertTrue(GOAL_TABLE_SQL.contains("weight_goal"))
         assertTrue(GOAL_TABLE_SQL.contains("startAt"))
         assertTrue(GOAL_TABLE_SQL.contains("startCentiKg"))
@@ -213,6 +211,7 @@ class GoalArchiveTest {
         assertTrue(cursor.moveToNext())
         val read = cursor.storedMeasurement()
         assertEquals("备注", read.note)
+        assertEquals(0, read.tagsMask)
         assertEquals(row.deletedAt, read.deletedAt)
         assertEquals(row.id, read.id)
         assertEquals(row.weightKg, read.weightKg, 0.0)

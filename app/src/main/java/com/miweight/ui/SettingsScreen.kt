@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -94,11 +96,11 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                     MenuLine(Icons.Outlined.Restore, "从备份恢复", "先预览") {
                         if (!vm.busy) open.launch(arrayOf("*/*"))
                     }
-                    Hint("备份包含身体资料、全部记录、备注和回收站，文件未加密，请妥善保管。")
+                    Hint("备份包含身体资料、全部记录、备注、标签、体重目标和回收站，文件未加密，请妥善保管。")
                     MenuLine(Icons.Outlined.UploadFile, "导入 CSV", "合并") {
                         if (!vm.busy) csv.launch(arrayOf("*/*"))
                     }
-                    Hint("使用 UTF-8，表头需含「测量时间」「体重kg」。时间例如 2026-12-18 08:17。支持体脂率、肌肉量、水分率和备注等常用字段。")
+                    Hint("使用 UTF-8，表头需含「测量时间」「体重kg」。时间例如 2026-12-18 08:17。支持体脂率、肌肉量、水分率、备注和标签。多个标签用 | 分隔。")
                     MenuLine(Icons.Outlined.ContentCopy, "检查重复记录", "逐条核对") {
                         if (!vm.busy) compare = true
                     }
@@ -153,13 +155,16 @@ private fun ImportDialog(plan: ImportPlan, busy: Boolean, dismiss: () -> Unit, a
         title = { Text(if (overwrite) "确认完整恢复？" else "导入预览") },
         text = {
             if (overwrite && backup != null) {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(REPLACE_CONFIRM)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "覆盖范围：身体资料、全部记录、备注、回收站和体重目标。文件 ${backup.format}，有效 $active 条，回收站 $trash 条。将清除本机 ${plan.original.rows.size} 条。",
+                        "覆盖范围包括身体资料、全部记录、备注、标签、回收站和体重目标。文件 ${backup.format}，有效 $active 条，回收站 $trash 条。将清除本机 ${plan.original.rows.size} 条。",
                         fontSize = 14.sp,
                     )
+                    if (backup.format != com.miweight.data.ARCHIVE_VERSION) {
+                        Hint("旧版备份不含标签，完整恢复将清除本机标签。接近容量上限时会沿用可无损保存的旧格式，添加标签前可能需要清理空间。")
+                    }
                     Hint(goalTransferNote(replace = true, incoming = backup.goal))
                 }
             } else {

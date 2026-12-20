@@ -1,0 +1,149 @@
+package com.miweight.ui
+
+import com.miweight.data.*
+import java.io.ByteArrayOutputStream
+import java.time.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class Acceptance240Test {
+    private val now = Instant.parse("2026-06-10T08:00:00Z")
+    private val zone = ZoneOffset.UTC
+    private val profile = UserProfile()
+    private fun row(id: Long, kg: String, note: String) = MeasurementMapper.toManualEntity(
+        ManualMeasurement.parse(kg, LocalDateTime.of(2026, 6, id.toInt(), 8, 0), now, zone),
+        profile, now.toEpochMilli()
+    ).copy(id = id, note = note)
+    private val first = row(1, "70", "PRIVATE_NEEDLE").copy(tagsMask = 16, bodyFat = 20.0)
+    private val second = row(2, "71", "OTHER_PRIVATE")
+    private val all = listOf(second, first)
+    private val query = HistoryQuery(keyword = "needle", requiredMask = 16)
+    private fun filteredExport(scope: CsvScope) {
+        val selected = all.filterHistory(query, zone)
+        assertEquals(listOf(first), selected)
+        // ScaleRepository.exportCsv currently passes all active rows as its second argument.
+        val csv = verifiedExport(selected, all, scope)
+        assertEquals(renderCsv(selected, scope), csv)
+        assertFalse(csv.contains("OTHER_PRIVATE"))
+    }
+    @Test fun filteredFull() = filteredExport(CsvScope.Full)
+    @Test fun filteredSummary() = filteredExport(CsvScope.Summary)
+    @Test fun unfilteredAndChangedRecords() {
+        assertEquals(renderCsv(all.reversed(), CsvScope.Full), verifiedExport(all, all, CsvScope.Full))
+        assertThrows(IllegalArgumentException::class.java) {
+            verifiedExport(all, listOf(second, first.copy(tagsMask = 0)), CsvScope.Full)
+        }
+    }
+    @Test fun cannotShareOldRowsDuringDebounce() {
+        val gate = HistoryResults()
+        gate.publish(gate.begin(HistoryQuery())!!, all)
+        gate.begin(query)
+        val snapshot = gate.rows
+        val sent = if (snapshot.isEmpty()) "" else verifiedExport(snapshot, all, CsvScope.Full)
+        assertFalse(sent.contains("OTHER_PRIVATE"))
+    }
+    @Test fun summaryAndCompareArePrivate() {
+        val text = renderCsv(all, CsvScope.Summary) + comparisonShare(compareRecords(second,first), zone).text
+        for (secret in listOf("PRIVATE_NEEDLE", "OTHER_PRIVATE", "经期")) assertFalse(text.contains(secret))
+    }
+    @Test fun percentVisibleWhenOneSideMissing() {
+        val line = comparisonText(compareRecords(first, second), zone).lines().first { it.startsWith("体脂") }
+        assertTrue(line, line.contains("%"))
+    }
+    @Test fun compareSelectedReportMetric() {
+        val window = defaultWindow(ReportPeriod.Month, LocalDate.of(2026,7,1))
+        val bundle = aggregateReports(all, window, null, now, zone)
+        val selected = Metric.Fat
+        // Same argument as ReportScreen's preview click, not an Android UI test.
+        val preview = reportShareText(window, bundle.reports.getValue(Metric.Weight))
+        assertTrue(preview.contains(selected.title))
+    }
+    @Test fun allTagMasksRoundTripAndRejectInvalid() {
+        for (mask in 0..63) {
+            if (mask and 3 == 3) {
+                assertThrows(IllegalArgumentException::class.java) { RecordTags.checked(mask) }
+                continue
+            }
+            val tagged = first.copy(tagsMask = mask)
+            val csv = renderCsv(listOf(tagged), CsvScope.Full)
+            val plan = parseCsv(csv, Archive(profile, emptyList()), now, ZoneId.systemDefault())
+            assertEquals(mask, plan.additions.single().tagsMask)
+            val archive = Archive(profile, listOf(tagged))
+            val bytes = ByteArrayOutputStream().also { ArchiveCodec.write(archive,it) }
+            assertEquals(archive, ArchiveCodec.read(bytes.toByteArray().inputStream(), now))
+        }
+    }
+    @Test fun corruptMaskRejectedOnDecode() {
+        val out = ByteArrayOutputStream()
+        ArchiveCodec.write(Archive(profile,listOf(first)), out)
+        val bytes = java.util.zip.GZIPInputStream(out.toByteArray().inputStream()).readBytes()
+        for (mask in listOf(3,64,-1)) {
+            java.nio.ByteBuffer.wrap(bytes, bytes.size-5,4).putInt(mask)
+            val compressed = ByteArrayOutputStream()
+            java.util.zip.GZIPOutputStream(compressed).use { it.write(bytes) }
+            assertThrows(IllegalArgumentException::class.java) { ArchiveCodec.read(compressed.toByteArray().inputStream(), now) }
+        }
+    }
+    @Test fun v2AtLimitMustRemainRestorable() {
+        val rows = List(1024) { second.copy(id=it+1L,dedupKey="k$it",rawHex="A".repeat(32000)) }
+        val base = Archive(profile, rows)
+        val pad = MAX_BYTES - ArchiveCodec.uncompressedSize(base).toInt() + 4*rows.size
+        val full = base.copy(rows = rows.mapIndexed { i,r ->
+            r.copy(rawHex=r.rawHex+"B".repeat(pad/1024 + if(i<pad%1024) 1 else 0))
+        })
+        val bytes = ByteArrayOutputStream()
+        ArchiveCodec.writeSnapshot(full, bytes, ARCHIVE_VERSION_V2)
+        val old = ArchiveCodec.read(bytes.toByteArray().inputStream(),now)
+        val size = ArchiveCodec.uncompressedSize(old)
+        println("v2Bytes="+(size-4*old.rows.size)+" v3Bytes="+size)
+        assertTrue(capacityDecision(0,0,size,true,old.rows.size).write)
+    }
+    @Test fun profileHistory() {
+        for (n in listOf(0,1,500,50000)) {
+            val rows = List(n) { first.copy(id=it+1L) }
+            val ms = List(5) {
+                val start = System.nanoTime()
+                val result = rows.filterHistory(query, zone)
+                assertEquals(n, result.size)
+                if (n > 0) assertEquals(n.toLong(), result.first().id)
+                (System.nanoTime()-start)/1000000.0
+            }
+            println("rows="+n+" medianMs="+ms.sorted()[2])
+        }
+    }
+
+    @Test fun queryChangesNotifyComposeWhenResultIsIdentical() {
+        val gate = HistoryResults()
+        gate.begin(HistoryQuery())
+        var changes = 0
+        val observer = androidx.compose.runtime.snapshots.SnapshotStateObserver { it() }
+        observer.start()
+        try {
+            observer.observeReads(Any(), { changes++ }) { gate.query.keyword }
+            gate.begin(HistoryQuery(keyword = "N"))
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            assertTrue(changes > 0)
+        } finally { observer.stop() }
+    }
+    @Test fun taggingExistingManualEntryPreservesSeconds() {
+        val dt = LocalDateTime.of(2026, 6, 2, 8, 0, 42)
+        val old = MeasurementMapper.toManualEntity(ManualMeasurement.parse("71",dt,now,zone),profile,now.toEpochMilli())
+        val fromEditor = ManualMeasurement.parse("71",dt.withSecond(0),now,zone)
+        val updated = old.applyingEdit(fromEditor,profile,null,1)
+        assertEquals(old.measuredAt,updated.measuredAt)
+        assertEquals(old.dedupKey,updated.dedupKey)
+    }
+    @Test fun rejectOversizedNoteOnExternalImport() {
+        val archive = Archive(profile,listOf(first.copy(note = "X".repeat(501))))
+        assertThrows(IllegalArgumentException::class.java) {
+            val out = ByteArrayOutputStream()
+            ArchiveCodec.write(archive, out)
+            ArchiveCodec.read(out.toByteArray().inputStream(),now)
+        }
+    }
+    @Test fun csvAndScaleOnlyChangeAnnotations() {
+        for (row in listOf(first.copy(deviceName="CSV 导入"), first.copy(source="广播", deviceName="scale"))) {
+            assertEquals(row.copy(note="new",tagsMask=4),row.applyingEdit(null,profile,"new",4))
+        }
+    }
+}

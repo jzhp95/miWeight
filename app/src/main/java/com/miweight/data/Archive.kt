@@ -18,7 +18,8 @@ internal data class Archive(
 internal const val MAX_ROWS = 50000
 internal const val MAX_BYTES = 32 * 1024 * 1024
 internal const val ARCHIVE_VERSION_V1 = "QINGHENG/1"
-internal const val ARCHIVE_VERSION = "QINGHENG/2"
+internal const val ARCHIVE_VERSION_V2 = "QINGHENG/2"
+internal const val ARCHIVE_VERSION = "QINGHENG/3"
 
 internal fun goalTailBytes(goal: Goal?): Long {
     var size = 1L
@@ -37,44 +38,65 @@ internal object ArchiveCodec {
         override fun write(b: ByteArray, off: Int, len: Int) { bytes += len }
     }
 
-    fun uncompressedSize(archive: Archive): Long {
+    fun uncompressedSize(archive: Archive, version: String = ARCHIVE_VERSION): Long {
         val sink = Counter()
-        DataOutputStream(sink).writePayload(archive, ARCHIVE_VERSION)
+        DataOutputStream(sink).writePayload(archive, version)
         return sink.bytes
     }
 
+    fun encodedSize(archive: Archive): Long = uncompressedSize(archive, archive.format)
+
     fun rowSize(row: MeasurementEntity): Long {
         val sink = Counter()
-        DataOutputStream(sink).writeRow(row)
+        DataOutputStream(sink).writeRow(row, ARCHIVE_VERSION)
         return sink.bytes
+    }
+
+    // A full legacy file can grow by four bytes per row solely from the zero tag
+    // fields. Only use a smaller encoding when it represents every field exactly.
+    fun portableVersion(archive: Archive): String {
+        if (uncompressedSize(archive) <= MAX_BYTES) return ARCHIVE_VERSION
+        require(archive.rows.all { it.tagsMask == 0 }) { "备份超过 32 MiB，无法无损保存标签" }
+        if (uncompressedSize(archive, ARCHIVE_VERSION_V2) <= MAX_BYTES) return ARCHIVE_VERSION_V2
+        require(archive.goal == null && uncompressedSize(archive, ARCHIVE_VERSION_V1) <= MAX_BYTES) {
+            "文件解压后超过 32 MB"
+        }
+        return ARCHIVE_VERSION_V1
     }
 
     fun write(archive: Archive, stream: OutputStream) {
         require(archive.rows.size <= MAX_ROWS) { "备份记录过多" }
-        require(uncompressedSize(archive) <= MAX_BYTES) { "文件解压后超过 32 MB" }
-        writeLocal(archive, stream)
+        require(encodedSize(archive) <= MAX_BYTES) { "文件解压后超过 32 MB" }
+        writeVersion(archive, stream, archive.format)
     }
 
     // Only private migration snapshots and rollback journals may contain legacy outliers.
-    fun writeLocal(archive: Archive, stream: OutputStream) = writeVersion(archive, stream, ARCHIVE_VERSION)
+    fun writeLocal(archive: Archive, stream: OutputStream) = writeSnapshot(archive, stream, ARCHIVE_VERSION)
 
     fun writeLegacy(archive: Archive, stream: OutputStream) {
         require(archive.goal == null) { "旧格式快照不能写入体重目标" }
-        writeVersion(archive, stream, ARCHIVE_VERSION_V1)
+        writeSnapshot(archive, stream, ARCHIVE_VERSION_V1)
     }
+
+    internal fun writeSnapshot(archive: Archive, stream: OutputStream, version: String) =
+        writeVersion(archive, stream, version)
 
     private fun writeVersion(archive: Archive, stream: OutputStream, version: String) {
         DataOutputStream(BufferedOutputStream(GZIPOutputStream(stream))).use { it.writePayload(archive, version) }
     }
 
     private fun DataOutputStream.writePayload(archive: Archive, version: String) {
+        require(version == ARCHIVE_VERSION || version == ARCHIVE_VERSION_V2 || version == ARCHIVE_VERSION_V1) {
+            "不支持的备份格式"
+        }
+        if (version != ARCHIVE_VERSION) require(archive.rows.all { it.tagsMask == 0 }) { "旧格式快照不能写入标签" }
         writeUTF(version)
         writeUTF(archive.profile.sex?.name.orEmpty())
         writeUTF(archive.profile.heightCm?.toString().orEmpty())
         writeUTF(archive.profile.birthday?.toString().orEmpty())
         writeInt(archive.rows.size)
-        archive.rows.forEach { writeRow(it) }
-        if (version == ARCHIVE_VERSION) writeGoal(archive.goal) else require(archive.goal == null)
+        archive.rows.forEach { writeRow(it, version) }
+        if (version == ARCHIVE_VERSION_V1) require(archive.goal == null) else writeGoal(archive.goal)
     }
 
     private fun DataOutputStream.writeGoal(goal: Goal?) {
@@ -103,7 +125,9 @@ internal object ArchiveCodec {
     private fun decode(stream: InputStream, rowLimit: Int): Archive =
         DataInputStream(BufferedInputStream(stream)).use { input ->
             val magic = input.readUTF()
-            require(magic == ARCHIVE_VERSION || magic == ARCHIVE_VERSION_V1) { "不支持的备份格式" }
+            require(magic == ARCHIVE_VERSION || magic == ARCHIVE_VERSION_V2 || magic == ARCHIVE_VERSION_V1) {
+                "不支持的备份格式"
+            }
             val sex = input.readUTF().ifEmpty { null }?.let(Sex::valueOf)
             val height = input.readUTF().ifEmpty { null }?.toDouble()
             val birthday = input.readUTF().ifEmpty { null }?.let(LocalDate::parse)
@@ -113,12 +137,12 @@ internal object ArchiveCodec {
             val ids = HashSet<Long>()
             val keys = HashSet<String>()
             repeat(count) {
-                val row = input.readRow()
+                val row = input.readRow(magic)
                 require(row.id in 1 until Long.MAX_VALUE && row.dedupKey.isNotBlank() &&
                     ids.add(row.id) && keys.add(row.dedupKey)) { "备份记录标识无效或重复" }
                 rows.add(row)
             }
-            val goal = if (magic == ARCHIVE_VERSION) input.readGoal() else null
+            val goal = if (magic == ARCHIVE_VERSION_V1) null else input.readGoal()
             require(input.read() == -1)
             Archive(UserProfile(sex, height, birthday), rows, goal, magic)
         }
@@ -142,7 +166,7 @@ internal object ArchiveCodec {
 
     private fun DataInputStream.optional(): String? = if (readBoolean()) readUTF() else null
 
-    private fun DataOutputStream.writeRow(row: MeasurementEntity) {
+    private fun DataOutputStream.writeRow(row: MeasurementEntity, version: String) {
         writeLong(row.id)
         writeUTF(row.dedupKey)
         writeLong(row.recordedAt)
@@ -187,9 +211,10 @@ internal object ArchiveCodec {
         optional(row.bodyType)
         optional(row.note)
         optional(row.deletedAt)
+        if (version == ARCHIVE_VERSION) writeInt(RecordTags.checked(row.tagsMask))
     }
 
-    private fun DataInputStream.readRow() = MeasurementEntity(
+    private fun DataInputStream.readRow(version: String) = MeasurementEntity(
         id = readLong(),
         dedupKey = readUTF(),
         recordedAt = readLong(),
@@ -234,6 +259,7 @@ internal object ArchiveCodec {
         bodyType = optional(),
         note = optional(),
         deletedAt = optional()?.toLong(),
+        tagsMask = if (version == ARCHIVE_VERSION) RecordTags.checked(readInt()) else 0,
     )
 }
 

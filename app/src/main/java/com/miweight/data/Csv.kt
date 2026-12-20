@@ -20,7 +20,7 @@ internal fun describeExport(scope: CsvScope): ExportDescription = when (scope) {
     )
     CsvScope.Full -> ExportDescription(
         csvHeader(CsvScope.Full).split(","),
-        "完整导出包含设备地址、原始数据、个人资料和备注。请确认接收方。",
+        "完整导出包含设备地址、原始数据、个人资料、备注和标签。请确认接收方。",
     )
 }
 
@@ -114,6 +114,7 @@ private fun MeasurementEntity.fullCsvRow(): String {
         rawHex,
         if (manual) "" else "%02X %02X".format(control0, control1),
         note.orEmpty(),
+        RecordTags.formatCell(tagsMask),
     ).joinToString(",") { csv(it) }
 }
 
@@ -165,6 +166,7 @@ private fun fullCsvHeader(): String {
         "原始数据",
         "控制字",
         "备注",
+        "标签",
     ).joinToString(",")
 }
 

@@ -13,13 +13,18 @@ internal class Snapshots(
         .sortedWith(compareByDescending<File> { timestamp(it) }.thenByDescending { sequence(it) })
 
     @Synchronized
-    fun save(archive: Archive, reason: String, legacy: Boolean = false) {
+    fun save(
+        archive: Archive,
+        reason: String,
+        legacy: Boolean = false,
+        version: String = if (legacy) ARCHIVE_VERSION_V1 else ARCHIVE_VERSION,
+    ) {
+        require(!legacy || version == ARCHIVE_VERSION_V1)
         dir.mkdirs()
         val file = File.createTempFile("backup-", ".tmp", dir)
         try {
-            if (legacy) ArchiveCodec.writeLegacy(archive, file.outputStream())
-            else ArchiveCodec.writeLocal(archive, file.outputStream())
-            val expected = if (legacy) archive.copy(format = ARCHIVE_VERSION_V1) else archive
+            ArchiveCodec.writeSnapshot(archive, file.outputStream(), version)
+            val expected = archive.copy(format = version)
             check(ArchiveCodec.readLocal(file) == expected) { "快照校验失败" }
             // Keep creation order even when wall time moves backwards. UI uses lastModified.
             val newest = list().firstOrNull()

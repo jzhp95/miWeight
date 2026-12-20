@@ -18,6 +18,9 @@ interface MeasurementDao {
     @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt DESC, id DESC LIMIT 2")
     fun observeRecent(): Flow<List<MeasurementEntity>>
 
+    @Query("SELECT * FROM measurements WHERE id IN (:left, :right) AND deletedAt IS NULL")
+    fun observePair(left: Long, right: Long): Flow<List<MeasurementEntity>>
+
     @Query("SELECT * FROM measurements WHERE id = :id AND deletedAt IS NULL")
     fun observe(id: Long): Flow<MeasurementEntity?>
 

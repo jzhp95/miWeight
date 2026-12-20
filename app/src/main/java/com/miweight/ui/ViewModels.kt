@@ -16,7 +16,11 @@ import android.content.pm.PackageManager
 import com.miweight.data.CsvScope
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.ManualMeasurement
+import com.miweight.data.RecordOrigin
+import com.miweight.data.RecordTag
+import com.miweight.data.RecordTags
 import com.miweight.data.UserProfile
+import com.miweight.data.normalizeNote
 import com.miweight.data.describeExport
 import com.miweight.data.shareBlock
 import com.miweight.protocol.Sex
@@ -25,12 +29,18 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     private val weightApp = app as MiWeightApplication
@@ -65,20 +75,123 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissWeigh() = repository.dismissWeigh()
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = (app as MiWeightApplication).repository
-    val history = repository.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val gate = HistoryResults()
+    private var zone = ZoneId.systemDefault()
+    private val requests = MutableStateFlow(gate.begin(HistoryQuery())!!)
+    var failed by mutableStateOf(false)
+        private set
+    fun isReady(rows: List<MeasurementEntity>) = gate.ready && !failed && gate.rows == rows
+    val history = requests.flatMapLatest { token ->
+        val next = gate.query
+        val requestZone = zone
+        if (next.keyword.isNotEmpty()) delay(HISTORY_QUERY_DEBOUNCE_MS)
+        repository.history.mapLatest { rows ->
+            val filtered = withContext(Dispatchers.Default) { rows.filterHistory(next, requestZone) }
+            if (gate.publish(token, filtered)) filtered else gate.rows
+        }.catch { error ->
+            if (error is CancellationException) throw error
+            if (requests.value == token) failed = true
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun retry() = updateQuery(query)
+
+    fun refreshZone() {
+        if (zone != ZoneId.systemDefault()) retry()
+    }
+
+    internal val query: HistoryQuery get() = gate.query
+    var keyword: String
+        get() = gate.query.keyword
+        set(value) { updateQuery(gate.query.copy(keyword = value)) }
+    var rangeError by mutableStateOf<String?>(null)
+        private set
     var message by mutableStateOf<String?>(null)
         private set
-    private var selection by mutableStateOf<List<MeasurementEntity>?>(null)
-    val exportCount get() = selection?.size
+    var selecting by mutableStateOf(false)
+        private set
+    var compareIds by mutableStateOf<List<Long>>(emptyList())
+        private set
+    var compareMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun beginCompare() {
+        selecting = true
+        compareMessage = null
+    }
+
+    fun pressCompare(id: Long) {
+        selecting = true
+        val next = toggleCompare(compareIds, id)
+        compareIds = next.ids
+        compareMessage = next.message
+    }
+
+    fun exitCompare() {
+        selecting = false
+        compareIds = emptyList()
+        compareMessage = null
+    }
+
+    fun retainVisible(present: Set<Long>) {
+        val next = retainCompare(compareIds, present)
+        if (next != compareIds) {
+            compareIds = next
+            compareMessage = null
+        }
+    }
+
+    fun setPart(part: DayPart?) = updateQuery(gate.query.copy(part = part))
+
+    internal fun setOrigin(origin: RecordOrigin?) = updateQuery(gate.query.copy(origin = origin))
+
+    fun setHasFat(hasFat: Boolean?) = updateQuery(gate.query.copy(hasFat = hasFat))
+
+    internal fun toggleRequiredTag(tag: RecordTag) =
+        updateQuery(gate.query.copy(requiredMask = RecordTags.toggle(gate.query.requiredMask, tag)))
+
+    fun setRange(from: LocalDate?, to: LocalDate?) = updateQuery(gate.query.copy(from = from, to = to))
+
+    fun resetQuery() {
+        rangeError = null
+        updateQuery(HistoryQuery())
+    }
+
+    private fun updateQuery(next: HistoryQuery) {
+        val token = gate.begin(next) ?: run {
+            rangeError = "日期范围无效"
+            return
+        }
+        rangeError = null
+        selection = null
+        failed = false
+        zone = ZoneId.systemDefault()
+        requests.value = token
+    }
+    private var selection by mutableStateOf<HistoryExport?>(null)
+    val exportCount get() = selection?.rows?.size
+    val filteredExport get() = selection?.query != HistoryQuery()
     var exportScope by mutableStateOf(CsvScope.Summary)
         private set
     private var exporting = false
 
     fun requestExport(rows: List<MeasurementEntity>) {
+        if (exporting || failed) return
+        if (zone != ZoneId.systemDefault()) {
+            refreshZone()
+            return
+        }
+        selection = gate.snapshot(rows, zone) ?: return
+        exportScope = CsvScope.Summary
+        message = null
+    }
+
+    fun requestAll(rows: List<MeasurementEntity>) {
         if (exporting) return
-        selection = rows.toList()
+        selection = HistoryExport(rows.toList(), HistoryQuery(), ZoneId.systemDefault())
         exportScope = CsvScope.Summary
         message = null
     }
@@ -93,7 +206,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun confirmExport(context: Context) {
         val confirmed = selection ?: return
-        val count = confirmed.size
+        val count = confirmed.rows.size
         if (exporting) return
         val scope = exportScope
         selection = null
@@ -101,7 +214,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val described = describeExport(scope)
-                val file = repository.exportCsv(scope, confirmed)
+                val file = repository.exportCsv(scope, confirmed.rows, confirmed::currentRows)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/csv"
@@ -146,10 +259,10 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
         error = null
     }
 
-    fun save(weight: String, measuredAt: LocalDateTime, original: MeasurementEntity?, note: String) {
+    fun save(weight: String, measuredAt: LocalDateTime, original: MeasurementEntity?, note: String, tagsMask: Int, unchanged: Boolean) {
         if (saving || savedId != null) return
         val entry = try {
-            if (original != null && (original.source != ManualMeasurement.SOURCE || original.deviceName.isNotBlank())) null
+            if (original != null && unchanged) null
             else ManualMeasurement.parse(weight, measuredAt, Instant.now(), ZoneId.systemDefault())
         } catch (invalid: IllegalArgumentException) {
             error = invalid.message
@@ -159,10 +272,11 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
         error = null
         viewModelScope.launch {
             try {
-                val memo = note.trim().ifEmpty { null }
-                savedId = if (original == null) repository.addManualMeasurement(requireNotNull(entry), memo)
+                val memo = normalizeNote(note)
+                val mask = RecordTags.checked(tagsMask)
+                savedId = if (original == null) repository.addManualMeasurement(requireNotNull(entry), memo, mask)
                 else {
-                    repository.edit(original, entry, memo)
+                    repository.edit(original, entry, memo, mask)
                     original.id
                 }
             } catch (invalid: IllegalArgumentException) {

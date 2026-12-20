@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -36,10 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.ui.theme.washBackground
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.ManualMeasurement
+import com.miweight.data.RecordTag
+import com.miweight.data.allowsWeightEdit
+import com.miweight.data.RecordTags
+import com.miweight.ui.theme.MiPalette
 import java.time.ZoneId
 import java.time.Instant
 import java.time.LocalDate
@@ -47,6 +53,15 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+
+internal fun unchangedReading(
+    row: MeasurementEntity,
+    initial: LocalDateTime,
+    weight: String,
+    selected: LocalDateTime,
+): Boolean = !row.allowsWeightEdit() ||
+    (selected == initial.withSecond(0).withNano(0) &&
+        (weight == row.weightKg.digits(2) || weight.trim().replace(',', '.').toDoubleOrNull() == row.weightKg))
 
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -61,9 +76,10 @@ fun ManualMeasurementScreen(
     val initial = remember { original?.let {
         Instant.ofEpochMilli(it.measuredAt).atZone(ZoneId.systemDefault()).toLocalDateTime()
     } ?: LocalDateTime.now() }
-    val manual = original == null || (original.source == ManualMeasurement.SOURCE && original.deviceName.isBlank())
+    val manual = original == null || original.allowsWeightEdit()
     var weight by rememberSaveable { mutableStateOf(original?.weightKg?.digits(2).orEmpty()) }
     var note by rememberSaveable { mutableStateOf(original?.note.orEmpty()) }
+    var tagsMask by rememberSaveable { mutableIntStateOf(original?.tagsMask ?: 0) }
     var epochDay by rememberSaveable { mutableLongStateOf(initial.toLocalDate().toEpochDay()) }
     var minuteOfDay by rememberSaveable { mutableIntStateOf(initial.hour * 60 + initial.minute) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
@@ -118,15 +134,36 @@ fun ManualMeasurementScreen(
                     modifier = Modifier.weight(1f),
                 ) { Text(time.format(hourMinute)) }
             }
-            if (!manual) Text("秤测及导入记录保留原始数据，仅可修改备注。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!manual) Text("秤测及导入记录保留原始数据，仅可修改备注和标签。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = note, onValueChange = { if (it.length <= 500) note = it },
                 label = { Text("备注（可选）") }, enabled = canEdit, maxLines = 4,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text("标签", color = MiPalette.Muted, fontSize = 13.sp)
+            RecordTag.entries.chunked(3).forEach { group ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    group.forEach { tag ->
+                        val selected = tagsMask and tag.mask != 0
+                        TextButton(
+                            onClick = { tagsMask = RecordTags.toggle(tagsMask, tag) },
+                            enabled = canEdit,
+                        ) {
+                            Text(
+                                tag.label,
+                                color = if (selected) MiPalette.Selected else MiPalette.Muted,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            }
             vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
-                onClick = { vm.save(weight, date.atTime(time), original, note) },
+                onClick = {
+                    val unchanged = original != null && unchangedReading(original, initial, weight, date.atTime(time))
+                    vm.save(weight, date.atTime(time), original, note, tagsMask, unchanged)
+                },
                 enabled = canEdit,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (vm.saving) "正在保存" else "保存记录") }

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.ManualMeasurement
 import com.miweight.data.MeasurementEntity
+import com.miweight.data.RecordTags
 import com.miweight.data.unitLabel
 import com.miweight.protocol.Sex
 import com.miweight.ui.theme.MiPalette
@@ -86,6 +87,12 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             Text(item.measuredAt.asDateTime(true), Modifier.align(Alignment.CenterHorizontally),
                 fontSize = 14.sp, color = MiPalette.Muted)
             item.note?.let { Text(it, Modifier.padding(top = 12.dp), color = MiPalette.Muted) }
+            Text(
+                "标签  ${RecordTags.labels(item.tagsMask).joinToString("、").ifEmpty { "—" }}",
+                Modifier.padding(top = 8.dp),
+                color = MiPalette.Muted,
+                fontSize = 14.sp,
+            )
             CompositionRing(item)
             HorizontalDivider(color = MiPalette.Line)
             Text("身体指标", Modifier.padding(top = 16.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)

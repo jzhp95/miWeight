@@ -59,12 +59,13 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
 
     fun backup(uri: Uri) = perform {
         withContext(Dispatchers.IO) {
-            val data = repo.archive()
+            val current = repo.archive()
+            val data = current.copy(format = ArchiveCodec.portableVersion(current))
             val bytes = java.io.ByteArrayOutputStream().also { ArchiveCodec.write(data, it) }.toByteArray()
             check(ArchiveCodec.read(bytes.inputStream()) == data)
             checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
             checkNotNull(resolver.openInputStream(uri)).use { check(ArchiveCodec.read(it) == data) }
-            "备份已保存并校验，共 ${data.rows.size} 条（含回收站）"
+            "${data.format} 备份已保存并校验，共 ${data.rows.size} 条（含回收站）"
         }
     }
 

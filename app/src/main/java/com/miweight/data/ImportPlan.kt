@@ -13,7 +13,7 @@ internal const val CAPACITY_REJECT = "超过 50000 条或 32 MB 上限，已拒�
 
 internal val CSV_SUPPORTED = setOf(
     "测量时间", "体重kg", "体脂率", "阻抗欧姆", "备注", "肌肉量kg", "水分率",
-    "骨量kg", "蛋白质", "内脏脂肪", "基础代谢kcal",
+    "骨量kg", "蛋白质", "内脏脂肪", "基础代谢kcal", "标签",
 )
 
 internal sealed class FieldCompare {
@@ -147,7 +147,8 @@ private fun csvFieldsMatch(existing: MeasurementEntity, incoming: MeasurementEnt
         metric("内脏脂肪", existing.visceralFat, incoming.visceralFat) &&
         metric("基础代谢kcal", existing.bmr, incoming.bmr) &&
         ( "阻抗欧姆" !in columns || existing.impedance == incoming.impedance ) &&
-        text("备注", existing.note, incoming.note)
+        text("备注", existing.note, incoming.note) &&
+        ("标签" !in columns || existing.tagsMask == incoming.tagsMask)
 }
 
 private fun conflictLine(
@@ -196,6 +197,7 @@ internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneI
             val fat = metric("体脂率", 100.0)
             val note = field("备注").ifBlank { null }
             require((note?.length ?: 0) <= 500) { "备注过长" }
+            val tagsMask = if ("标签" !in columns) 0 else RecordTags.parseCell(field("标签"))
             val base = MeasurementEntity(
                 dedupKey = "csv|$ms|$kg", recordedAt = now.toEpochMilli(), measuredAt = ms,
                 scaleTimeValid = false, deviceAddress = "", deviceName = "CSV 导入",
@@ -207,6 +209,7 @@ internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneI
                 muscleKg = metric("肌肉量kg", kg), water = metric("水分率", 100.0),
                 boneKg = metric("骨量kg", kg), protein = metric("蛋白质", 100.0),
                 visceralFat = metric("内脏脂肪", 100.0), bmr = metric("基础代谢kcal", 20000.0),
+                tagsMask = tagsMask,
             )
             rows += MeasurementMapper.applyMetrics(base, original.profile)
             lineNumbers += number

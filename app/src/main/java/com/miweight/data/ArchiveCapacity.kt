@@ -23,6 +23,9 @@ internal data class ArchiveUsage(val count: Int, val bytes: Long) {
 
     fun afterEdit(old: MeasurementEntity, updated: MeasurementEntity): ArchiveUsage {
         val next = copy(bytes = bytes - ArchiveCodec.rowSize(old) + ArchiveCodec.rowSize(updated))
+        if (next.bytes > MAX_BYTES && updated.tagsMask != 0 && old.tagsMask != updated.tagsMask) {
+            throw ArchiveFull()
+        }
         // Legacy databases already above the limit can still shrink.
         return if (next.bytes <= bytes) next else next.checked()
     }

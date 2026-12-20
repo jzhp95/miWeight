@@ -17,6 +17,7 @@ internal fun UserProfile.validateForSave(today: LocalDate = LocalDate.now()) {
 private fun Double?.within(max: Double, min: Double = 0.0) = this == null || this in min..max
 
 internal fun MeasurementEntity.validateImported(now: Instant) {
+    require((note?.length ?: 0) <= 500) { "备份中的备注超过 500 字" }
     val latest = now.toEpochMilli()
     require(measuredAt in earliest..latest && recordedAt in earliest..latest &&
         (deletedAt == null || deletedAt in earliest..latest)) { "备份中有超出范围或未来的记录时间" }

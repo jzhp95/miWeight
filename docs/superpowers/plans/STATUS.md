@@ -13,9 +13,9 @@
 | V230-1 | 日聚合和移动均值 | DailyStatsTest | 已通过 | DailyStatsTest 10 项。样例日均仍为 72、71、73，软删后 71.33，按记录 72.80、按天 72.44。70.07 与 70.08 的日均显示 70.08。旧趋势传入固定时钟后，同日未来 1 秒不进摘要。真机曲线未截图。 |
 | V230-2 | 周月对照 | PeriodReportTest | 已通过 | PeriodReportTest 10 项。完整 2024-02 对照整月 1 月，含 1 月 31 日，3 条、+1.00 kg。未完 3 月 10 日仍只对照 2 月 1–10 日。1–2 天写明「有效天数不足 3 天」。LocalDate.MIN 路由返回空且不抛异常。原先断言对照期止于 1 月 29 日，那是缺陷。翻页和进程重建未在真机执行。 |
 | V230-3 | 图表与追溯 | ChartSelectionTest | 待验证 | ChartSelectionTest 10 项：5000 个连续等值日按 500 列抽稀后仍是 1 段；真实缺日仍断开；首日 89 kg 的平滑峰值留在 10 列抽稀里。报告逐日列表、返回后的选中日期、加载和失败重试未在真机执行。 |
-| V240-1 | 标签与来源 | RecordTagsTest | 未实施 | — |
-| V240-2 | 历史筛选 | HistoryQueryTest | 未实施 | — |
-| V240-3 | 比较与报告分享 | ComparisonTest | 未实施 | — |
+| V240-1 | 标签与来源 | RecordTagsTest | 待验证 | RecordTagsTest 6 项通过。v1/v2 掩码为 0，QINGHENG/3 标签与目标一起往返，空腹与餐后互斥且可撤销，冲突不写入，摘要不含经期。真实 Room 3→4、详情和补录界面未实测。 |
+| V240-2 | 历史筛选 | HistoryQueryTest | 待验证 | HistoryQueryTest 3 项通过。`%`、`_`、`'` 按字面匹配，日期含首尾，倒序不替换已有结果，回收站不进入结果。日期控件、筛选芯片和键盘未实测。 |
+| V240-3 | 比较与报告分享 | ComparisonTest | 待验证 | ComparisonTest 3 项通过。逆序与正序同结果，体脂 20→19 为 −1.0 个百分点，无阻抗不补估值，分享文本与预览一致且不含备注、标签、姓名和地址。长按、系统返回和分享面板未实测。 |
 | V250-1 | 设备路由 | DevicePolicyTest | 未实施 | — |
 | V250-2 | 同步记账 | SyncSummaryTest | 未实施 | — |
 | V250-3 | 排障界面 | DeviceStatusTest | 未实施 | — |
@@ -92,3 +92,25 @@ versionName 2.3.0，versionCode 7。Room 仍为 3，迁移顺序仍是 1→2、2
 原趋势与日均共用十进制均值及显示舍入。首页从同一时刻生成本地日期和过滤截止时间，报告用实际时刻计算距下次午夜的延时，每分钟检查时区变化。报告流使用 collectLatest 取消旧计算，汇总和明细共用记录、时区和时刻快照，读取失败时清除旧报告并保留重试入口。
 
 复验用例已适配新的时间接口并加入 app/src/test/java/com/miweight/ui/Recheck230Test.kt，不再复制旧版同名文件。原 17 项和新增的下秤边界、去重键、断流重试共 20 项通过。5 万条四指标聚合 5 次中位数 12.27 ms，仅为 JVM 计算采样。执行 `./gradlew --offline --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` 成功，220 项通过，失败、错误和跳过均为 0。Lint 0 错误、10 警告。已检查 Room 生成查询与绑定，未运行真实数据库测试。实际蓝牙收包、真机界面及系统时区切换仍待验证。未提交、推送或安装。
+
+## 2.4.0 实施
+
+versionName 2.4.0，versionCode 8。候选包 `app/build/outputs/apk/debug/app-debug.apk` 的包信息为 versionCode 8、versionName 2.4.0。Room 4，迁移顺序 1→2、2→3、3→4。measurements 增加 `tagsMask INTEGER NOT NULL DEFAULT 0`。归档写入 QINGHENG/3，仍可读 QINGHENG/1 与冻结的 QINGHENG/2。恢复日志标记仍为 QINGHENG/1。3→4 在 ALTER 前按旧行写 QINGHENG/2 快照，标签按 0。真实 SQLite 迁移未执行。
+
+`./gradlew --offline :app:testDebugUnitTest`、`:app:lintDebug` 和 `:app:assembleDebug` 均成功。最终测试 232 项，0 失败、0 错误、0 跳过。其中 RecordTagsTest 6、HistoryQueryTest 3、ComparisonTest 3，GoalArchiveTest 仍为 14。Lint 末行 0 错误、10 警告，仍是既有 targetSdk、Manifest、Gradle 与依赖版本，新增源码无警告。不把警告数量不变写成已修复。Kotlin 关于 JDK 25 降到 JVM 24 的提示不是失败。
+
+改动路径：`app/build.gradle.kts`，`RecordTags.kt`，`HistoryQuery.kt`，`Comparison.kt`，`CompareScreen.kt`，`MeasurementEntity.kt`，`AppDatabase.kt`，`Archive.kt`，`LegacyRows.kt`，`Snapshots.kt`，`Csv.kt`，`ImportPlan.kt`，`ScaleRepository.kt`，`HistoryScreen.kt`，`ManualMeasurementScreen.kt`，`DetailScreen.kt`，`ReportScreen.kt`，`Root.kt`，`ViewModels.kt`，`GoalArchiveTest.kt`，`RecordTagsTest.kt`，`HistoryQueryTest.kt`，`ComparisonTest.kt`，`qingheng-v2-goal.qh`，`qingheng-v2-nogoal.qh`。
+
+历史可按备注、日期、时段、来源、标签和有无体脂取交集。同一条记录可多选标签，空腹与餐后不能同时留下。秤测和 CSV 记录只能改备注和标签。对比按测量时间和 id 排序，差为后减前。报告和对比先预览同一段纯文本，确认后才走 ACTION_SEND，确认前不写外部文件。
+
+未提交、未推送、未安装、未接触 phone-backups。真实 Room 3→4、进程中断、文件选择器、日期控件、键盘、旋转、图表点按、长按选择、系统返回、分享面板和蓝牙保持待验证。下一版接续点为 2.5.0，须经确认后再做。
+
+## 2.4.0 验收修复与复测 · 2026-12-21
+
+[首次验收](review-2.4.0/README.md)中的 9 项已修改。复测直接运行仓库的 `app/src/test/java/com/miweight/ui/Acceptance240Test.kt`，保留首次验收的文本附件用于追溯。
+
+- 1–3。历史查询即时更新，日期重置共用同一状态，计算中禁用导出。按确认条件和时区在锁内重取筛选结果，逐条校验，拒绝相同数量换记录、软删、标签变化及跨时区确认。「我的」仍为全量导出。
+- 4、8、9。报告按选中指标生成预览，对比显示单位。预览可滚动，启动分享失败可重试。历史筛选项支持换行并提供选中语义。对比用两个绑定参数单次查询未删除记录，区分加载、缺失和读取失败。
+- 5–7。完整恢复按源格式计算容量。备份优先写 v3，仅在空标签导致 v3 超出 32 MiB 且旧格式可无损容纳时回退，v1 还要求没有目标。上限不变，临界旧数据添加标签前可能需要清理空间。仅改注释保留原时间及去重键。外部备份拒绝超过 500 字的备注，私有回滚快照保留原读取策略。
+
+执行 `./gradlew --offline --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` 成功。249 项通过，含 17 项针对性回归，失败、错误、跳过均为 0。Lint 0 错误、10 条既有警告。检查生成的建表语句，tagsMask 默认值为 0。32 MiB 样本验证了解码、容量判断和重新编码。按本地数据库约束未运行 Room 迁移、写库及恢复测试。小屏、读屏、输入、系统分享、时区切换与蓝牙仍待真机验证。未安装或改动手机数据。

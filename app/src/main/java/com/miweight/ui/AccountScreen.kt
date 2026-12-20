@@ -45,7 +45,7 @@ internal fun AccountScreen(
         MenuLine(Icons.Outlined.Flag, "体重目标", goalNote, onGoal)
         ScaleButton(vm, showLabel = true)
         MenuLine(Icons.Outlined.History, "称重记录", "${history.size} 条", onHistory)
-        MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.requestExport(history) }
+        MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.requestAll(history) }
         MenuLine(Icons.Outlined.Folder, "数据管理", "备份与回收站", onSettings)
         exportVm.message?.let { Text(it, color = MiPalette.Obese) }
         ExportConsentDialog(exportVm)

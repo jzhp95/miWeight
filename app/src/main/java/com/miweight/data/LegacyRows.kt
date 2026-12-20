@@ -99,5 +99,13 @@ internal fun Cursor.storedMeasurement(): MeasurementEntity {
         bodyType = text("bodyType"),
         note = text("note"),
         deletedAt = longOrNull("deletedAt"),
+        tagsMask = getColumnIndex("tagsMask").let { if (it < 0 || isNull(it)) 0 else getInt(it) },
     )
 }
+
+internal fun Cursor.storedGoal() = Goal(
+    startAt = getLong(getColumnIndexOrThrow("startAt")),
+    startCentiKg = getInt(getColumnIndexOrThrow("startCentiKg")),
+    targetCentiKg = getInt(getColumnIndexOrThrow("targetCentiKg")),
+    deadlineEpochDay = getColumnIndexOrThrow("deadlineEpochDay").let { if (isNull(it)) null else getLong(it) },
+)

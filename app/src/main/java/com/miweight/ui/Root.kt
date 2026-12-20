@@ -61,6 +61,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val GOAL = "goal"
     const val REPORT = "report/{$REPORT_ARG_PERIOD}/{$REPORT_ARG_START}"
+    const val COMPARE = "compare/{leftId}/{rightId}"
 }
 
 @Composable
@@ -147,7 +148,17 @@ private fun ReadyRoot() {
                     onBack = { nav.popBackStack() },
                     onAddManual = { nav.navigate(Routes.MANUAL) },
                     onOpen = { id -> nav.navigate("detail/$id") },
+                    onCompare = { left, right -> nav.navigate("compare/$left/$right") },
                 )
+            }
+            composable(
+                route = Routes.COMPARE,
+                arguments = listOf(
+                    navArgument("leftId") { type = NavType.StringType },
+                    navArgument("rightId") { type = NavType.StringType },
+                ),
+            ) {
+                CompareScreen(onBack = { nav.popBackStack() })
             }
             composable(Routes.MANUAL) {
                 ManualMeasurementScreen(
