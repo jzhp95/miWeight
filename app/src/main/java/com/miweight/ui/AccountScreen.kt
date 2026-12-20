@@ -20,13 +20,12 @@ import com.miweight.data.firstCurrent
 import com.miweight.data.progress
 import com.miweight.data.toCentiKg
 import com.miweight.ui.theme.MiPalette
-import java.time.ZoneId
 
 @Composable
 internal fun AccountScreen(
     vm: MeasureViewModel,
     history: List<com.miweight.data.MeasurementEntity>,
-    now: java.time.LocalDateTime,
+    now: java.time.ZonedDateTime,
     onHistory: () -> Unit,
     onProfile: () -> Unit,
     onSettings: () -> Unit,
@@ -41,10 +40,8 @@ internal fun AccountScreen(
         Text("我的", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(28.dp))
         MenuLine(Icons.Outlined.Person, "身体资料", if (profile.complete) "" else "待完善", onProfile)
-        val zone = ZoneId.systemDefault()
-        val freshest = maxOf(now, java.time.LocalDateTime.now(zone))
-        val current = firstCurrent(history, freshest.atZone(zone).toInstant().toEpochMilli())
-        val goalNote = goal?.progress(current?.weightKg?.toCentiKg(), freshest.toLocalDate())?.label.orEmpty()
+        val current = firstCurrent(history, now.toInstant().toEpochMilli())
+        val goalNote = goal?.progress(current?.weightKg?.toCentiKg(), now.toLocalDate())?.label.orEmpty()
         MenuLine(Icons.Outlined.Flag, "体重目标", goalNote, onGoal)
         ScaleButton(vm, showLabel = true)
         MenuLine(Icons.Outlined.History, "称重记录", "${history.size} 条", onHistory)

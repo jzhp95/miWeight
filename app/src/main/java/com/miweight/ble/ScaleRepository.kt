@@ -122,6 +122,7 @@ data class WeighSession(
     val duplicate: Boolean,
     val token: Int,
     val saveError: String? = null,
+    val invalidImpedance: Boolean = false,
 )
 
 class ScaleRepository internal constructor(
@@ -190,8 +191,8 @@ class ScaleRepository internal constructor(
     private var watchdog: Job? = null
     private var ignoreJob: Job? = null
 
-    private data class PendingFrame(
-        val frame: ScaleFrame,
+    private class PendingFrame(
+        var frame: ScaleFrame,
         val source: String,
         val device: ScaleDevice,
         val receivedAt: Long,
@@ -354,6 +355,7 @@ class ScaleRepository internal constructor(
                     (app as com.miweight.MiWeightApplication).enterRecoveryBlock()
                     pendingJob?.cancel()
                     pendingWeightOnly = null
+                    completedWeighing = null
                     _session.value = null
                     _live.value = null
                     stopListening()
@@ -620,7 +622,10 @@ class ScaleRepository internal constructor(
                 if (event.counted) updateProgress(next)
             }
             is Event.WeightTimeout -> {
-                if (pendingWeightOnly === event.pending) finishPending(event.pending)
+                if (pendingWeightOnly === event.pending) {
+                    appendLog("等待阻抗超时，仅保存体重")
+                    finishPending(event.pending)
+                }
             }
             is Event.HistoryReady -> event.onStored(!cancelled && progress.canConfirm)
             is Event.Info -> _info.value = event.info
@@ -646,7 +651,10 @@ class ScaleRepository internal constructor(
         }
 
         if (frame.removed || frame.weightKg < 1.0) {
-            pendingWeightOnly?.takeIf { it.device.address == device.address }?.let { finishPending(it) }
+            pendingWeightOnly?.takeIf { it.device.address == device.address }?.let {
+                appendLog("下秤时未收到有效阻抗，仅保存体重")
+                finishPending(it)
+            }
             if (completedWeighing?.stepOff(device.address, SystemClock.elapsedRealtime()) == true) {
                 _live.update { reading -> reading?.copy(steppedOff = true) }
             }
@@ -663,14 +671,29 @@ class ScaleRepository internal constructor(
             armIgnore()
             return
         }
-        if (completedWeighing?.continues(device.address, frame, SystemClock.elapsedRealtime()) == true) return
+        val completed = completedWeighing
+        val elapsed = SystemClock.elapsedRealtime()
+        if (completed != null && completed.continues(device.address, frame, elapsed)) {
+            val saved = completed.takeSupplement(device.address, frame, elapsed) ?: return
+            supplementImpedance(saved, frame)
+            return
+        }
         completedWeighing = null
 
         val pending = pendingWeightOnly
         if (pending != null && pending.device.address != device.address) return
         if (pending != null) {
             if (!persist && kotlin.math.abs(frame.weightKg - pending.frame.weightKg) < 2.0) return
-            if (persist && frame.impedance == null && frame.weightRaw == pending.frame.weightRaw && frame.unit == pending.frame.unit) return
+            if (persist && frame.impedance == null && frame.weightRaw == pending.frame.weightRaw && frame.unit == pending.frame.unit) {
+                // Keep the invalid reading as evidence without restarting the original timeout.
+                if (frame.invalidImpedance && !pending.frame.invalidImpedance &&
+                    frame.measuredAtMillis == pending.frame.measuredAtMillis
+                ) {
+                    pending.frame = frame
+                    appendLog("阻抗异常，继续等待有效读数")
+                }
+                return
+            }
         }
         pendingJob?.cancel()
         pendingWeightOnly = null
@@ -681,10 +704,12 @@ class ScaleRepository internal constructor(
             return
         }
         if (frame.impedance != null) {
+            if (pending != null) appendLog("等待期间收到有效阻抗")
             storeFrame(frame, source, device, receivedAt, hold = true)
             return
         }
 
+        appendLog(if (frame.invalidImpedance) "阻抗异常，等待有效读数" else "体重稳定，等待阻抗")
         val waiting = PendingFrame(frame, source, device, receivedAt)
         pendingWeightOnly = waiting
         _live.value = liveFrom(
@@ -696,7 +721,7 @@ class ScaleRepository internal constructor(
         )
         publishSession(frame, waitingForImpedance = true)
         pendingJob = scope.launch {
-            delay(3_000)
+            delay(IMPEDANCE_WAIT_MS)
             enqueue(Event.WeightTimeout(waiting))
         }
     }
@@ -705,6 +730,38 @@ class ScaleRepository internal constructor(
         pendingJob?.cancel()
         pendingWeightOnly = null
         storeFrame(pending.frame, pending.source, pending.device, pending.receivedAt, hold = true)
+    }
+
+    // Caller holds metricsLock throughout lookup, capacity check and update.
+    private suspend fun updateImpedance(current: MeasurementEntity, updated: MeasurementEntity) {
+        withContext(Dispatchers.IO) {
+            capacity.measure(::currentArchive).afterEdit(current, updated)
+        }
+        capacity.invalidate()
+        dao.update(listOf(updated))
+    }
+
+    private suspend fun supplementImpedance(saved: MeasurementEntity, frame: ScaleFrame) {
+        val savedProfile = try {
+            metricsLock.withLock {
+                val current = dao.byId(saved.id) ?: return@withLock null
+                val profile = profileStore.profile.first()
+                val updated = current.withLateImpedance(saved, frame, profile) ?: return@withLock null
+                if (dao.findIdByDedupKey(updated.dedupKey) != null) return@withLock null
+                updateImpedance(current, updated)
+                profile
+            }
+        } catch (_: ArchiveFull) {
+            appendLog("备份容量不足，保留原体重记录")
+            return
+        } ?: return
+        val metrics = metricsFor(savedProfile, saved.measuredAt, saved.weightKg, frame.impedance)
+        appendLog("迟到阻抗已补入本次记录")
+        _live.update { it?.copy(impedance = frame.impedance, metrics = metrics) }
+        _session.update { current ->
+            if (current?.savedId != saved.id) current
+            else current.copy(impedance = frame.impedance, metrics = metrics, invalidImpedance = false)
+        }
     }
 
     private suspend fun storeFrame(
@@ -726,7 +783,21 @@ class ScaleRepository internal constructor(
                     rssi = device.rssi,
                     receivedAt = receivedAt,
                 )
-                Triple(profile, entity, insertChecked(entity))
+                // History and older broadcasts bypass the in-memory session. Use the
+                // scale clock only, never merge different weighings by phone time.
+                val prior = if (entity.scaleTimeValid) {
+                    val prefix = frame.measurementPrefix(device.address, receivedAt)
+                    dao.byScaleReading(prefix, prefix + ":", device.address, frame.weightRaw, frame.unit.name)
+                } else null
+                when {
+                    prior == null -> Triple(profile, entity, insertChecked(entity))
+                    frame.impedance != null && prior.impedance == null && prior.deletedAt == null -> {
+                        val updated = requireNotNull(prior.withLateImpedance(prior, frame, profile))
+                        updateImpedance(prior, updated)
+                        Triple(profile, updated, prior.id)
+                    }
+                    else -> Triple(profile, entity, -1L)
+                }
             }
         } catch (error: ArchiveFull) {
             if (!hold) throw error // History must count this as a failure and not acknowledge it.
@@ -739,14 +810,18 @@ class ScaleRepository internal constructor(
             return false
         }
         val saved = id > 0
-        if (saved) {
-            val impedanceText = frame.impedance?.let { "，阻抗 $it Ω" }.orEmpty()
-            appendLog("已保存 ${String.format(Locale.getDefault(), "%.2f", entity.weightKg)} kg$impedanceText（$source）")
+        if (saved && entity.id != 0L) {
+            appendLog("已补全原记录的阻抗")
+        } else if (saved) {
+            appendLog(if (frame.impedance == null) "已保存体重（$source）" else "已保存体重和阻抗（$source）")
             _saved.tryEmit(SavedMeasurement(id, entity.weightKg))
         }
         if (!hold) return saved
         completedWeighing = CompletedWeighing(
             device.address, frame.weightKg, SystemClock.elapsedRealtime(), frame.measuredAtMillis,
+            weightOnly = if (saved && frame.impedance == null) entity.copy(id = id) else null,
+            rawWeight = frame.weightRaw,
+            unit = frame.unit.name,
         )
         if (ignoreUntilOff) return saved
 
@@ -762,6 +837,7 @@ class ScaleRepository internal constructor(
             impedance = frame.impedance,
             metrics = metrics,
             savedId = id.takeIf { it > 0 },
+            invalidImpedance = frame.invalidImpedance,
             duplicate = !saved,
             token = token,
         )
@@ -781,7 +857,7 @@ class ScaleRepository internal constructor(
             duplicate = false,
             token = token,
         )
-        armWatchdog(token)
+        armWatchdog(token, waitingForImpedance)
     }
 
     private fun nextSessionToken(): Int {
@@ -797,10 +873,10 @@ class ScaleRepository internal constructor(
         }
     }
 
-    private fun armWatchdog(token: Int) {
+    private fun armWatchdog(token: Int, waitingForImpedance: Boolean) {
         watchdog?.cancel()
         watchdog = scope.launch {
-            delay(if (_session.value?.waitingForImpedance == true) 15_000 else 8_000)
+            delay(if (waitingForImpedance) IMPEDANCE_WAIT_MS + 8_000 else 8_000)
             val current = _session.value
             if (current != null && current.token == token && current.phase != WeighPhase.Done) {
                 _session.value = null

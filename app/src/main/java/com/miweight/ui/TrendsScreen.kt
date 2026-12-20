@@ -1,6 +1,7 @@
 package com.miweight.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -36,8 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.miweight.data.MeasurementEntity
 import com.miweight.ui.theme.MiPalette
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
@@ -48,18 +51,38 @@ import kotlin.math.round
 internal fun TrendsScreen(
     history: List<MeasurementEntity>,
     today: LocalDate,
+    now: Instant,
     onHistory: () -> Unit,
     onRecord: (Long) -> Unit,
+    onReport: (ReportPeriod, LocalDate) -> Unit,
 ) {
     var metric by rememberSaveable { mutableStateOf(Metric.Weight) }
     var period by rememberSaveable { mutableStateOf(Period.Month) }
     var filter by rememberSaveable { mutableStateOf<DayPart?>(null) }
-    val trend = remember(metric, period, history, today, filter) { history.trend(metric, period, today, filter) }
-    val byDate = remember(history) { history.groupBy { it.measuredAt.localDay() } }
-    var selectedDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    var daily by rememberSaveable { mutableStateOf(false) }
+    val zone = ZoneId.systemDefault()
+    val clock = now
+    val trend = remember(metric, period, history, today, filter, clock, zone) {
+        history.trend(metric, period, today, filter, clock, zone)
+    }
+    val series = remember(metric, history, filter, trend.start, trend.end, clock, zone) {
+        dailyStats(history, metric, filter, trend.start, trend.end, clock, zone)
+    }
+    val byDate = remember(history, zone, clock) {
+        history.asSequence().filter { it.deletedAt == null && it.measuredAt <= clock.toEpochMilli() }
+            .groupBy { it.measuredAt.localDay(zone) }
+    }
+    var selectedEpoch by rememberSaveable { mutableLongStateOf(Long.MIN_VALUE) }
+    val selectedDate = if (selectedEpoch == Long.MIN_VALUE) null else runCatching { LocalDate.ofEpochDay(selectedEpoch) }.getOrNull()
+    fun select(date: LocalDate?) { selectedEpoch = date?.toEpochDay() ?: Long.MIN_VALUE }
+    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("身体趋势", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            TextButton(onClick = { onReport(ReportPeriod.Week, defaultWindow(ReportPeriod.Week, today).start) },
+                Modifier.heightIn(min = 48.dp)) { Text("周报") }
+            TextButton(onClick = { onReport(ReportPeriod.Month, defaultWindow(ReportPeriod.Month, today).start) },
+                Modifier.heightIn(min = 48.dp)) { Text("月报") }
             IconButton(onClick = onHistory) { Icon(Icons.Outlined.CalendarToday, "历史记录") }
         }
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -84,15 +107,17 @@ internal fun TrendsScreen(
                     textAlign = TextAlign.Center, fontSize = 14.sp, color = if (active) Color.White else MiPalette.Ink)
             }
         }
-        val change = trend.change
-        val value = if (change == null) "—" else (if (change > 0) "+" else "") + change.digits(metric.decimals)
-        Row(Modifier.padding(top = 10.dp)) {
-            Text(value, Modifier.alignByBaseline(), fontSize = 41.sp, fontWeight = FontWeight.Light)
-            Text(if (metric.unit == "%") "百分点" else metric.unit, Modifier.alignByBaseline().padding(start = 6.dp))
+        if (!daily) {
+            val change = trend.change
+            val value = change?.signedPlain(metric.decimals) ?: "—"
+            Row(Modifier.padding(top = 10.dp)) {
+                Text(value, Modifier.alignByBaseline(), fontSize = 41.sp, fontWeight = FontWeight.Light)
+                Text(if (metric.unit == "%") "百分点" else metric.unit, Modifier.alignByBaseline().padding(start = 6.dp))
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val range = if (period == Period.All) "全部" else "近${period.title}"
-            Text("${range}变化", Modifier.weight(1f), fontSize = 13.sp)
+            val range = if (daily) DAY_BASIS else if (period == Period.All) "全部" else "近${period.title}"
+            Text(if (daily) range else "${range}变化", Modifier.weight(1f), fontSize = 13.sp)
             DayPart.entries.forEach { part ->
                 val active = filter == null || part == filter
                 Row(Modifier.semantics { stateDescription = if (active) "已显示" else "已隐藏" }
@@ -103,31 +128,72 @@ internal fun TrendsScreen(
                 }
             }
         }
-        if (trend.points.isEmpty()) {
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            listOf(false to "原始记录", true to "日均趋势").forEach { (mode, title) ->
+                val active = daily == mode
+                Text(title, Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                    .selectable(active, role = Role.Tab) { daily = mode },
+                    textAlign = TextAlign.Center, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active) MiPalette.Ink else MiPalette.Muted)
+            }
+        }
+        if (daily) {
+            if (series.points.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(170.dp), contentAlignment = Alignment.Center) {
+                    Text(missingMetricCaption(metric).let { "这段时间$it" }, color = MiPalette.Muted)
+                }
+            } else {
+                DailyCurve(series.points) { select(it) }
+                Text(LEGEND_DAILY, fontSize = 13.sp, color = MiPalette.Muted)
+                Text(LEGEND_SMOOTH, fontSize = 13.sp, color = MiPalette.Muted)
+                val listed = if (series.points.size <= 90) series.points else downsample(series.points, 60)
+                listed.forEach { point ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { select(point.date) },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(point.date.format(dayFormat), Modifier.weight(1f))
+                        Text("${point.average.roundedPlain(metric.decimals)} ${metric.unit}")
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("$RECORD_BASIS ${series.recordAverage!!.roundedPlain(metric.decimals)} ${metric.unit}", fontSize = 14.sp)
+                        Text("$DAY_BASIS ${series.dayAverage!!.roundedPlain(metric.decimals)} ${metric.unit}", fontSize = 14.sp)
+                        Text("${series.points.size} 天，${series.recordCount} 条", fontSize = 13.sp, color = MiPalette.Muted)
+                    }
+                    TextButton(onClick = { select(series.points.last().date) }, Modifier.heightIn(min = 48.dp)) {
+                        Text("查看明细")
+                    }
+                }
+            }
+        } else if (trend.points.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(170.dp), contentAlignment = Alignment.Center) {
                 Text("这段时间没有${filter?.label.orEmpty()}${metric.title}记录", color = MiPalette.Muted)
             }
         } else {
-            TrendGraph(trend, metric) { selectedDate = it }
+            TrendGraph(trend, metric) { select(it) }
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 SummaryValue("最高", trend.high?.digits(metric.decimals))
                 SummaryValue("最低", trend.low?.digits(metric.decimals))
-                SummaryValue("平均", trend.average?.digits(metric.decimals))
+                SummaryValue(RECORD_BASIS, trend.average?.roundedPlain(metric.decimals))
             }
         }
         HorizontalDivider(color = MiPalette.Line)
-        Calendar(today, byDate.keys) { selectedDate = it }
+        Calendar(today, byDate.keys) { select(it) }
     }
     selectedDate?.let { date ->
         AlertDialog(
-            onDismissRequest = { selectedDate = null },
+            onDismissRequest = { select(null) },
             title = { Text(date.asBirthday() + " · 称重记录", fontSize = 18.sp) },
             text = {
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                    items(byDate[date].orEmpty(), key = { it.id }) { row ->
+                val shown = if (daily) participating(history, date, metric, filter, clock, zone)
+                    else byDate[date].orEmpty()
+                if (shown.isEmpty()) {
+                    Text(missingMetricCaption(metric), color = MiPalette.Muted)
+                } else LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(shown, key = { it.id }) { row ->
                         Row(Modifier.fillMaxWidth().clickable {
-                            selectedDate = null
                             onRecord(row.id)
                         }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(row.measuredAt.asDateTime(true).takeLast(8), Modifier.weight(1f))
@@ -137,12 +203,58 @@ internal fun TrendsScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { selectedDate = null }) { Text("关闭") } },
+            confirmButton = { TextButton(onClick = { select(null) }) { Text("关闭") } },
         )
     }
 }
 
 private val DayPart.tint get() = if (this == DayPart.Morning) MiPalette.Selected else Color(0xFFE48321)
+
+@Composable
+internal fun DailyCurve(points: List<DailyPoint>, onDay: (LocalDate) -> Unit) {
+    if (points.isEmpty()) return
+    val open by rememberUpdatedState(onDay)
+    Canvas(Modifier.fillMaxWidth().height(170.dp)
+        .semantics { contentDescription = "日均趋势，实线为当天全部记录的平均值，虚线为至少 3 个有效日的 7 日均线。点按查看当天记录" }
+        .pointerInput(points) {
+            detectTapGestures { pos ->
+                val hit = chartPlot(points).points.minByOrNull { abs(it.x - pos.x / size.width) }
+                hit?.let { open(it.date) }
+            }
+        }) {
+        val columns = size.width.toInt().coerceAtLeast(1)
+        val strokes = dailySegments(points).map { segment ->
+            val share = (columns.toDouble() * segment.size / points.size).toInt().coerceAtLeast(1)
+            downsample(segment, share)
+        }
+        val drawn = strokes.flatten()
+        if (drawn.isEmpty()) return@Canvas
+        val plot = chartPlot(drawn)
+        val smoothValues = drawn.mapNotNull { it.smooth }
+        val low = smoothValues.minOrNull()?.let { minOf(plot.low, it) } ?: plot.low
+        val high = smoothValues.maxOrNull()?.let { maxOf(plot.high, it) } ?: plot.high
+        val span = (high - low).takeIf { it != 0.0 } ?: 1.0
+        val xOf = HashMap<LocalDate, Float>(drawn.size)
+        for (index in drawn.indices) xOf[drawn[index].date] = plot.points[index].x * size.width
+        fun position(date: LocalDate, value: Double) = Offset(
+            xOf.getValue(date),
+            (1f - ((value - low) / span).toFloat()) * size.height,
+        )
+        val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
+        fun stroke(segments: List<List<DailyPoint>>, value: (DailyPoint) -> Double?, color: Color, effect: PathEffect?) {
+            segments.forEach { segment ->
+                val line = segment.mapNotNull { point -> value(point)?.let { point.date to it } }
+                for (index in 1 until line.size) {
+                    drawLine(color, position(line[index - 1].first, line[index - 1].second),
+                        position(line[index].first, line[index].second), 1.8.dp.toPx(), pathEffect = effect)
+                }
+            }
+        }
+        stroke(strokes, { it.smooth }, MiPalette.Muted, dash)
+        stroke(strokes, { it.average }, MiPalette.Selected, null)
+        drawn.forEach { point -> drawCircle(MiPalette.Selected, 3.dp.toPx(), position(point.date, point.average)) }
+    }
+}
 
 @Composable
 private fun TrendGraph(trend: Trend, metric: Metric, onDay: (LocalDate) -> Unit) {

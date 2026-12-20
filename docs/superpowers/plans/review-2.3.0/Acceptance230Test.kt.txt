@@ -1,0 +1,104 @@
+package com.miweight.ui
+
+import com.miweight.data.MeasurementEntity
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.*
+
+class Acceptance230Test {
+    private val shanghai = ZoneId.of("Asia/Shanghai")
+    private val day = LocalDate.of(2024, 2, 1)
+    private val now = Instant.parse("2024-03-10T12:00:00Z")
+    private val feb = defaultWindow(ReportPeriod.Month, LocalDate.of(2024, 3, 10))
+
+    @Test fun closedFebruaryIncludesWholeJanuary() {
+        val rows = listOf(1, 2, 31).map { weigh(it.toLong(), day.minusMonths(1).withDayOfMonth(it), 70.0) } +
+            (1..3).map { weigh(40L + it, day.withDayOfMonth(it), 71.0) }
+        val r = buildReport(rows, feb, Metric.Weight, null, now, shanghai)
+        println("comparison through="+r.comparison.through+" count="+r.previousValidCount+" delta="+r.delta)
+        assertEquals(3, r.previousValidCount)
+        assertEquals(1.0, r.delta!!, 0.0001)
+    }
+
+    @Test fun openMarchClipsComparison() {
+        val open = pageWindow(feb, 1, LocalDate.of(2024, 3, 10))!!
+        assertEquals(day.plusDays(9), comparisonWindow(open).through)
+    }
+
+    @Test fun rejectUnpageableRoute() {
+        val w = resolveReportWindow(null, null, "Month", LocalDate.MIN.toEpochDay(), day) ?: return
+        buildReport(emptyList(), w, Metric.Weight, null, now, shanghai)
+    }
+
+    @Test fun decimalHalfUpAtDayBoundary() {
+        val rows = listOf(weigh(1, day, 70.07), weigh(2, day, 70.08))
+        val r = buildReport(rows, feb, Metric.Weight, null, now, shanghai)
+        assertEquals("70.08", r.dayAverage!!.roundedPlain(2))
+    }
+
+    @Test fun continuousDaysStayConnectedAfterDrawingReduction() {
+        val all = List(5000) { DailyPoint(day.plusDays(it.toLong()), 70.0, 1, 70.0) }
+        val drawn = dailySegments(all).flatMap { downsample(it, 500) }
+        println("drawn="+drawn.size+" segments="+dailySegments(drawn).size)
+        assertEquals(1, dailySegments(drawn).size)
+    }
+
+    @Test fun smoothPeakSurvives() {
+        val rows = List(500) { weigh(it + 1L, day.plusDays(it.toLong()), if (it == 0) 89.0 else 70.0) }
+        val points = dailyStats(rows, Metric.Weight, null, day, day.plusDays(499), now.plusSeconds(600L*86400), shanghai).points
+        val peak = points.mapNotNull { it.smooth }.max()
+        assertTrue(downsample(points, 10).any { it.smooth == peak })
+    }
+
+    @Test fun futureInSameDayNotInOriginalSummary() {
+        val today = LocalDate.of(2024, 3, 10)
+        val rows = listOf(weigh(1, today, 90.0).copy(measuredAt = now.toEpochMilli()+1000), weigh(2, today, 70.0))
+        assertEquals(70.0, rows.trend(Metric.Weight, Period.Week, today).average!!, 0.0)
+    }
+
+    @Test fun sameTimestampAfterSilenceCannotProduceAnotherRecord() {
+        val weight = com.miweight.protocol.ScaleParser.parseV2(byteArrayOf(
+            2, 0x24, 0xE8.toByte(), 7, 2, 1, 8, 0, 0, 0, 0, 0x30, 0x36
+        ))!!
+        val late = weight.copy(control1 = 0x26, impedance = 500)
+        val completed = com.miweight.ble.CompletedWeighing("scale", weight.weightKg, 15000L, weight.measuredAtMillis)
+        assertTrue(late.shouldPersist(false))
+        val duplicate = completed.continues("scale", late, 23001L) ||
+            weight.dedupKey("scale", 15000L) == late.dedupKey("scale", 23001L)
+        assertTrue(duplicate)
+    }
+
+    @Test fun profileReportWork() {
+        for (n in listOf(0, 1, 500, 50000)) {
+            val rows = List(n) { weigh(it+1L, day.minusDays((it%1000).toLong()), 70.0, 21.0).copy(water=55.0, muscleKg=45.0) }
+            val times = List(5) {
+                val start = System.nanoTime()
+                Metric.entries.forEach { buildReport(rows, feb, it, null, now, shanghai) }
+                dailyStats(rows, Metric.Weight, null, feb.start, feb.through, now, shanghai)
+                (System.nanoTime()-start)/1000000.0
+            }
+            println("rows="+n+" ms="+times.sorted()[2])
+        }
+    }
+    private fun weigh(id: Long, date: LocalDate, kg: Double, fat: Double? = null) = MeasurementEntity(
+        id = id,
+        dedupKey = "report|$id",
+        recordedAt = date.atTime(8, 0).atZone(shanghai).toInstant().toEpochMilli(),
+        measuredAt = date.atTime(8, 0).atZone(shanghai).toInstant().toEpochMilli(),
+        scaleTimeValid = false,
+        deviceAddress = "",
+        deviceName = "",
+        source = "手动补录",
+        rssi = null,
+        weightKg = kg,
+        weightNative = kg,
+        weightRaw = 0,
+        unit = "KG",
+        impedance = null,
+        stabilized = false,
+        control0 = 0,
+        control1 = 0,
+        rawHex = "",
+        bodyFat = fat,
+    )
+}

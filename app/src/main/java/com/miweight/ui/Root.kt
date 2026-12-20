@@ -46,7 +46,9 @@ import com.miweight.data.RECOVERY_CHECKING
 import com.miweight.data.StartupPhase
 import com.miweight.ui.theme.MiPalette
 import com.miweight.ui.theme.washBackground
-import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.delay
 
 private object Routes {
@@ -58,6 +60,7 @@ private object Routes {
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
     const val GOAL = "goal"
+    const val REPORT = "report/{$REPORT_ARG_PERIOD}/{$REPORT_ARG_START}"
 }
 
 @Composable
@@ -136,6 +139,7 @@ private fun ReadyRoot() {
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
                     onOpenGoal = { nav.navigate(Routes.GOAL) },
+                    onOpenReport = { period, start -> nav.navigate(reportRoute(period, start)) },
                 )
             }
             composable(Routes.HISTORY) {
@@ -181,9 +185,23 @@ private fun ReadyRoot() {
             composable(Routes.GOAL) {
                 GoalScreen(onBack = { nav.popBackStack() }, onManual = { nav.navigate(Routes.MANUAL) })
             }
+            composable(
+                route = Routes.REPORT,
+                arguments = listOf(
+                    navArgument(REPORT_ARG_PERIOD) { type = NavType.StringType },
+                    navArgument(REPORT_ARG_START) { type = NavType.LongType },
+                ),
+            ) {
+                ReportScreen(
+                    onBack = { nav.popBackStack() },
+                    onRecord = { id -> nav.navigate("detail/$id") },
+                )
+            }
         }
     }
 }
+
+private fun reportRoute(period: ReportPeriod, start: LocalDate) = "report/${period.name}/${start.toEpochDay()}"
 
 private enum class Tab(val title: String) { Today("今天"), Trends("趋势"), Account("我的") }
 
@@ -196,26 +214,36 @@ private fun Journal(
     onOpenSettings: () -> Unit,
     onOpenRecord: (Long) -> Unit,
     onOpenGoal: () -> Unit,
+    onOpenReport: (ReportPeriod, LocalDate) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(Tab.Today) }
     val state = rememberSaveableStateHolder()
     val history by vm.history.collectAsState()
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    var tick by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) {
         while (true) {
-            now = LocalDateTime.now()
-            delay(60_000L - now.second * 1000L)
+            tick = Instant.now()
+            delay(60_000L - tick.toEpochMilli() % 60_000L)
         }
     }
+    val zone = ZoneId.systemDefault()
+    val now = remember(tick, history, selected, zone) { readingTime(Instant.now(), zone) }
     BackHandler(selected != Tab.Today) { selected = Tab.Today }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             state.SaveableStateProvider(selected.name) {
                 when (selected) {
-                    Tab.Today -> MeasureScreen(vm, history, now, onManual, onOpenProfile, onOpenRecord, onOpenGoal) {
-                        selected = Tab.Trends
-                    }
-                    Tab.Trends -> TrendsScreen(history, now.toLocalDate(), onOpenHistory, onOpenRecord)
+                    Tab.Today -> MeasureScreen(
+                        vm, history, now, onManual, onOpenProfile, onOpenRecord, onOpenGoal, onOpenReport,
+                    ) { selected = Tab.Trends }
+                    Tab.Trends -> TrendsScreen(
+                        history,
+                        now.toLocalDate(),
+                        now.toInstant(),
+                        onOpenHistory,
+                        onOpenRecord,
+                        onOpenReport,
+                    )
                     Tab.Account -> AccountScreen(vm, history, now, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }

@@ -43,14 +43,17 @@ data class ScaleFrame(
             }.getOrNull()
         }
 
-    fun dedupKey(address: String, receivedAtMillis: Long): String {
+    fun measurementPrefix(address: String, receivedAtMillis: Long): String {
         val timePart = if (timeValid) {
             "$year-$month-$day $hour:$minute:$second"
         } else {
             "phone:$receivedAtMillis"
         }
-        return "$address|$timePart|$weightRaw|${impedance ?: -1}|${unit.name}"
+        return "$address|$timePart|$weightRaw|"
     }
+
+    fun dedupKey(address: String, receivedAtMillis: Long): String =
+        measurementPrefix(address, receivedAtMillis) + "${impedance ?: -1}|${unit.name}"
 
     val invalidImpedance: Boolean
         get() = control1 and 0x02 != 0 && impedance !in 1..3000

@@ -1,6 +1,7 @@
 package com.miweight.ui
 
 import com.miweight.data.MeasurementEntity
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -28,7 +29,9 @@ internal enum class Period(val title: String) {
     }
 }
 
-internal fun Long.localDay(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+internal fun Long.localDay(): LocalDate = localDay(ZoneId.systemDefault())
+
+internal fun Long.localDay(zone: ZoneId): LocalDate = Instant.ofEpochMilli(this).atZone(zone).toLocalDate()
 
 internal data class Reading(val date: LocalDate, val part: DayPart, val value: Double)
 
@@ -42,26 +45,33 @@ internal data class Trend(
     val change: Double?,
 )
 
+// A clock tick is only a refresh signal. Never reinterpret a wall time in a new zone.
+internal fun readingTime(instant: Instant, zone: ZoneId) = instant.atZone(zone)
+
 // The DAO returns newest first. Each point is the last reading for that half-day.
-// Summary statistics always include every valid measurement in the requested window.
+// Summary statistics include every valid measurement in the window that is not after `now`.
 internal fun List<MeasurementEntity>.trend(
     metric: Metric,
     period: Period,
     today: LocalDate,
     part: DayPart? = null,
+    now: Instant = Instant.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
 ): Trend {
-    val start = period.start(today, lastOrNull()?.measuredAt?.localDay() ?: today)
-    val values = asSequence().map { it to it.measuredAt.localDay() }
+    val nowMillis = now.toEpochMilli()
+    val start = period.start(today, lastOrNull()?.measuredAt?.localDay(zone) ?: today)
+    val values = asSequence().map { it to it.measuredAt.localDay(zone) }
         .takeWhile { it.second >= start }
         .mapNotNull { (row, date) ->
+            if (row.deletedAt != null || row.measuredAt > nowMillis) return@mapNotNull null
             val value = metric.read(row)?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            val slot = row.measuredAt.dayPart()
+            val slot = row.measuredAt.dayPart(zone)
             if (date > today || (part != null && part != slot)) null else Reading(date, slot, value)
         }.toList()
     val points = values.distinctBy { it.date to it.part }.asReversed()
     return Trend(
         start, today, points, values.minOfOrNull { it.value }, values.maxOfOrNull { it.value },
-        if (values.isEmpty()) null else values.sumOf { it.value } / values.size,
-        if (values.size < 2) null else values.first().value - values.last().value,
+        if (values.isEmpty()) null else values.fold(BigDecimal.ZERO) { sum, row -> sum + row.value.toStatDecimal() }.statMean(values.size).toStatDouble(),
+        if (values.size < 2) null else (values.first().value.toStatDecimal() - values.last().value.toStatDecimal()).toStatDouble(),
     )
 }

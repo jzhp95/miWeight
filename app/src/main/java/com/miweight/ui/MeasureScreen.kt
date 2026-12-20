@@ -38,7 +38,8 @@ import com.miweight.data.progress
 import com.miweight.data.toCentiKg
 import com.miweight.ui.theme.MiPalette
 import java.time.Instant
-import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -52,20 +53,25 @@ internal val dayFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("MM.dd")
 internal fun MeasureScreen(
     vm: MeasureViewModel,
     history: List<MeasurementEntity>,
-    now: LocalDateTime,
+    now: ZonedDateTime,
     onManual: () -> Unit,
     onProfile: () -> Unit,
     onRecord: (Long) -> Unit,
     onGoal: () -> Unit,
+    onReport: (ReportPeriod, LocalDate) -> Unit,
     onTrends: () -> Unit,
 ) {
+    val zone = now.zone
     val today = now.toLocalDate()
+    val clock = now.toInstant()
     val profile by vm.profile.collectAsState()
     val goal by vm.goal.collectAsState()
-    val latest = history.firstOrNull()
-    val part = latest?.measuredAt?.dayPart()
-    val previous = remember(history) { history.asSequence().drop(1).firstOrNull { it.measuredAt.dayPart() == part } }
-    val week = remember(history, today) { history.trend(Metric.Weight, Period.Week, today) }
+    val latest = firstCurrent(history, clock.toEpochMilli())
+    val part = latest?.measuredAt?.dayPart(zone)
+    val previous = remember(history, zone, latest) {
+        history.firstOrNull { it !== latest && it.measuredAt <= clock.toEpochMilli() && it.measuredAt.dayPart(zone) == part }
+    }
+    val week = remember(history, today, clock, zone) { history.trend(Metric.Weight, Period.Week, today, now = clock, zone = zone) }
     val inset = Modifier.padding(horizontal = 24.dp)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -106,10 +112,7 @@ internal fun MeasureScreen(
         }
         val activeGoal = goal
         if (activeGoal != null) {
-            val zone = ZoneId.systemDefault()
-            val freshest = maxOf(now, LocalDateTime.now(zone))
-            val current = firstCurrent(history, freshest.atZone(zone).toInstant().toEpochMilli())
-            val progress = activeGoal.progress(current?.weightKg?.toCentiKg(), freshest.toLocalDate())
+            val progress = activeGoal.progress(latest?.weightKg?.toCentiKg(), today)
             Row(
                 Modifier.clickable { onGoal() }.then(inset).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -124,6 +127,19 @@ internal fun MeasureScreen(
             Text(week.start.format(dayFormat), fontSize = 13.sp)
             Text(week.end.format(dayFormat), fontSize = 13.sp)
         }
+        val weekLine = remember(history, today, clock, zone) {
+            lastWeekLine(history, today, clock, zone)
+        }
+        if (weekLine != null) {
+            Row(
+                Modifier.clickable { onReport(ReportPeriod.Week, previousWeekStart(today)) }
+                    .padding(horizontal = 24.dp).heightIn(min = 48.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(weekLine, Modifier.weight(1f), fontSize = 16.sp)
+                Icon(Icons.Outlined.ChevronRight, "查看周报", tint = MiPalette.Muted)
+            }
+        }
         Row(Modifier.padding(start = 24.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("今日称重", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
             IconButton(onClick = onManual) {
@@ -132,12 +148,14 @@ internal fun MeasureScreen(
             }
         }
         Column(inset) {
-            val todays = remember(today, history) {
-                history.asSequence().map { it to it.measuredAt.localDay() }
+            val todays = remember(today, history, clock, zone) {
+                val nowMillis = clock.toEpochMilli()
+                history.asSequence().filter { it.measuredAt <= nowMillis }
+                    .map { it to it.measuredAt.localDay(zone) }
                     .takeWhile { it.second >= today }.filter { it.second == today }.map { it.first }.toList()
             }
             DayPart.entries.forEach { slot ->
-                val row = todays.firstOrNull { it.measuredAt.dayPart() == slot }
+                val row = todays.firstOrNull { it.measuredAt.dayPart(zone) == slot }
                 Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(enabled = row != null) {
                     row?.let { onRecord(it.id) }
                 }, verticalAlignment = Alignment.CenterVertically) {

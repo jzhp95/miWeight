@@ -30,6 +30,15 @@ interface MeasurementDao {
     @Query("SELECT id FROM measurements WHERE dedupKey = :dedupKey")
     suspend fun findIdByDedupKey(dedupKey: String): Long?
 
+    // Range on the indexed legacy key includes both -1 and decimal impedance.
+    // Include trash so a replay cannot resurrect a deleted measurement.
+    @Query(
+        "SELECT * FROM measurements WHERE dedupKey >= :prefix AND dedupKey < :upper " +
+            "AND scaleTimeValid = 1 AND deviceAddress = :address AND weightRaw = :raw AND unit = :unit " +
+            "ORDER BY dedupKey DESC LIMIT 1",
+    )
+    suspend fun byScaleReading(prefix: String, upper: String, address: String, raw: Int, unit: String): MeasurementEntity?
+
     @Update
     suspend fun update(items: List<MeasurementEntity>)
 

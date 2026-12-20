@@ -109,10 +109,12 @@ fun WeighScreen(
                 when {
                     current.saveError != null -> current.saveError
                     done && current.duplicate -> "与上次相同，未重复记录"
-                    done && current.impedance == null -> "已记录体重，未测得有效阻抗"
+                    done && current.invalidImpedance -> "已记录体重，阻抗异常，请赤脚重新测量"
+                    done && current.impedance == null -> "已记录体重，未收到阻抗，请赤脚站稳至测量完成"
+                    done && !profile.complete -> "已记录体重和阻抗，请完善个人资料"
                     done && current.metrics?.bodyFatPercent == null -> "已记录体重和阻抗，暂无体脂率"
                     done -> "测量完成，可以下秤了"
-                    current.waitingForImpedance -> "正在读取体脂，请站稳"
+                    current.waitingForImpedance -> "正在测量体脂，请保持站立"
                     else -> "请保持站立"
                 },
                 Modifier.padding(vertical = if (done) 12.dp else 40.dp),
