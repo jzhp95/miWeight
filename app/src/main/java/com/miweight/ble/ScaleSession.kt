@@ -15,7 +15,6 @@ import android.os.Looper
 import com.miweight.protocol.ScaleFrame
 import com.miweight.protocol.ScaleNotify
 import com.miweight.protocol.ScaleParser
-import com.miweight.protocol.toHexString
 import java.io.ByteArrayOutputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -24,7 +23,6 @@ import java.util.UUID
 class ScaleSession(
     private val context: Context,
     private val device: BluetoothDevice,
-    private val displayName: String,
     private val listener: Listener,
 ) {
     interface Listener {
@@ -91,8 +89,8 @@ class ScaleSession(
     fun start() {
         main.post {
             if (finished) return@post
-            listener.onProgress("正在连接 $displayName")
-            listener.onLog("连接 ${device.address}")
+            listener.onProgress("正在连接体脂秤")
+            listener.onLog("连接体脂秤")
             main.postDelayed(connectTimeout, 15_000)
             main.postDelayed(sessionTimeout, 120_000)
             try {
@@ -105,9 +103,8 @@ class ScaleSession(
     }
 
     fun close() {
-        main.post {
-            if (!finished) shutdown(false, "已停止同步")
-        }
+        if (Looper.myLooper() == main.looper) shutdown(false, "已停止同步")
+        else main.post { shutdown(false, "已停止同步") }
     }
 
     private val callback = object : BluetoothGattCallback() {
@@ -274,7 +271,7 @@ class ScaleSession(
         }
         if (characteristic.uuid != ScaleIds.HISTORY || stopReceived) return
         if (idleArmed) armIdle()
-        if (value.size <= 8) listener.onLog("通知 ${value.toHexString()}") else listener.onLog("收到 ${value.size} 字节")
+        listener.onLog("收到蓝牙通知")
         when (val parsed = ScaleParser.parseNotify(value)) {
             ScaleNotify.Stop -> onStop()
             is ScaleNotify.Count -> {
@@ -290,7 +287,7 @@ class ScaleSession(
             is ScaleNotify.Chunk -> appendChunk(parsed.bytes)
             is ScaleNotify.Ignored -> {
                 if (historyBuffer.size() > 0 && value.isNotEmpty()) appendChunk(value)
-                else listener.onLog(parsed.reason)
+                else listener.onLog("忽略无法识别的通知")
             }
         }
     }

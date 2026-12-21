@@ -49,6 +49,11 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
 
     val status = repository.status
     val sync = repository.sync
+    internal val choice = repository.deviceChoice
+    internal val syncResult = repository.syncResult
+    internal val syncTarget = repository.syncTarget
+    fun prefer(address: String?) = repository.prefer(address)
+    fun loadChoice() = repository.loadChoice()
     val live = repository.live
     val weighSession = repository.weighSession
     val devices = repository.deviceList
@@ -69,6 +74,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun start() = repository.startListening()
+    fun rescan() = repository.rescan()
     fun stop() = repository.stopListening()
     fun sync(address: String) = repository.syncHistory(address)
     fun cancelSync() = repository.cancelSync()

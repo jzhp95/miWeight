@@ -1,12 +1,5 @@
 package com.miweight.ui
 
-import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,14 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.miweight.R
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.firstCurrent
@@ -54,6 +45,7 @@ internal fun MeasureScreen(
     vm: MeasureViewModel,
     history: List<MeasurementEntity>,
     now: ZonedDateTime,
+    onDevices: () -> Unit,
     onManual: () -> Unit,
     onProfile: () -> Unit,
     onRecord: (Long) -> Unit,
@@ -77,7 +69,7 @@ internal fun MeasureScreen(
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(62.dp), tint = Color.Unspecified)
             Text("轻衡", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 22.sp)
-            ScaleButton(vm)
+            ScaleButton(vm, onDevices)
         }
         Text(today.format(todayFormat), inset, fontSize = 14.sp, color = MiPalette.Muted)
         val greeting = when (now.hour) {
@@ -239,65 +231,32 @@ private fun Landscape(week: Trend, onTrends: () -> Unit) {
 }
 
 @Composable
-internal fun ScaleButton(vm: MeasureViewModel, showLabel: Boolean = false) {
-    val context = LocalContext.current
+internal fun ScaleButton(vm: MeasureViewModel, onDevices: () -> Unit, showLabel: Boolean = false) {
     val status by vm.status.collectAsState()
     val sync by vm.sync.collectAsState()
     val devices by vm.devices.collectAsState()
-    val nearest = devices.maxByOrNull { it.rssi }
-    var open by remember { mutableStateOf(false) }
-    val permissions = if (Build.VERSION.SDK_INT >= 31) {
-        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-    } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        vm.start()
-    }
-    val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { vm.start() }
+    val choice by vm.choice.collectAsState()
     val icon = when {
         !status.bluetoothOn -> Icons.Outlined.BluetoothDisabled
         sync.running -> Icons.Outlined.Sync
         else -> Icons.Outlined.Bluetooth
     }
-    if (showLabel) {
-        MenuLine(icon, "我的体脂秤", nearest?.name ?: if (status.bluetoothOn) "未发现" else "蓝牙已关闭") { open = true }
-    } else {
-        IconButton(onClick = { open = true }) { Icon(icon, "我的体脂秤", tint = if (status.listening) MiPalette.Selected else MiPalette.Ink) }
+    val hint = when {
+        sync.running -> "同步中"
+        !choice.loaded -> "检查设置"
+        choice.preferred != null -> if (devices.any { it.address == choice.preferred }) "常用秤在线" else "常用秤离线"
+        devices.size > 1 -> "请选择设备"
+        devices.isEmpty() -> "未发现"
+        else -> "附近 1 台"
     }
-    if (!open) return
-    val missing = permissions.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
-    AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text("我的体脂秤") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when {
-                    missing.isNotEmpty() -> "请允许蓝牙扫描和连接，以接收称重记录。"
-                    !status.bluetoothOn -> "请打开手机蓝牙。"
-                    sync.running -> "正在与体脂秤通信，请保持应用在前台"
-                    nearest != null -> nearest.name
-                    status.listening -> "正在扫描附近的体脂秤。轻踩秤面唤醒，赤脚站稳即可记录。"
-                    else -> status.message
-                })
-                if (sync.running) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (sync.message.isNotBlank()) Text(sync.message, color = MiPalette.Selected)
-            }
-        },
-        confirmButton = {
-            when {
-                sync.running -> TextButton(onClick = vm::cancelSync) { Text("停止同步") }
-                missing.isNotEmpty() -> TextButton(onClick = {
-                    open = false
-                    permissionLauncher.launch(missing.toTypedArray())
-                }) { Text("允许访问") }
-                !status.bluetoothOn -> TextButton(onClick = {
-                    open = false
-                    enable.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                }) { Text("打开蓝牙") }
-                nearest != null -> TextButton(onClick = { vm.sync(nearest.address) }) { Text("同步秤中记录") }
-                !status.listening -> TextButton(onClick = vm::start) { Text("重新扫描") }
-                else -> Unit
-            }
-        },
-        dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
-    )
+    if (showLabel) {
+        MenuLine(icon, "我的体脂秤", hint, onDevices)
+    } else {
+        if (choice.preferred == null && devices.size > 1) {
+            TextButton(onClick = onDevices) { Text("请选择秤") }
+        }
+        IconButton(onClick = onDevices) {
+            Icon(icon, "我的体脂秤，$hint", tint = if (status.listening) MiPalette.Selected else MiPalette.Ink)
+        }
+    }
 }

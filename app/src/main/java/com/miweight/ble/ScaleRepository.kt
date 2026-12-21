@@ -22,6 +22,7 @@ import com.miweight.data.ManualMeasurement
 import com.miweight.data.RecordTags
 import com.miweight.data.applyingEdit
 import androidx.room.withTransaction
+import com.miweight.data.DeviceStore
 import com.miweight.data.AppDatabase
 import com.miweight.data.Snapshots
 import com.miweight.data.Archive
@@ -141,9 +142,10 @@ class ScaleRepository internal constructor(
     private val capacity = ArchiveCapacity()
     private val restore = RestoreCoordinator(journal, ::writeAndVerify)
     private val main = Handler(Looper.getMainLooper())
-    private val events = Channel<Pair<Long, Event>>(Channel.UNLIMITED)
+    private data class Queued(val ticket: Long, val event: Event, val attempt: Long? = null)
+    private val events = Channel<Queued>(Channel.UNLIMITED)
     private fun enqueue(event: Event, ticket: Long = metricsLock.generation) {
-        if (!recoveryBlocked && ticket == metricsLock.generation) events.trySend(ticket to event)
+        if (!recoveryBlocked && ticket == metricsLock.generation) events.trySend(Queued(ticket, event))
         else if (event is Event.HistoryReady) event.onStored(false)
     }
     private val devices = LinkedHashMap<String, ScaleDevice>()
@@ -176,7 +178,18 @@ class ScaleRepository internal constructor(
     private val recoveryBlocked get() = metricsLock.blocked
     private var listenRequested = false
     private var syncing = false
-    private var progress = SyncProgress()
+    private val deviceStore = DeviceStore(app)
+    private val choice = MutableStateFlow(DeviceChoice())
+    internal val deviceChoice: StateFlow<DeviceChoice> = choice
+    private var broadcastEpoch = 0L
+    private var weighingAddress: String? = null
+    private var processingLive = false
+    private val connection = DeviceSession()
+    private var ledger = SyncLedger()
+    private val currentResult = MutableStateFlow<SyncSummary?>(null)
+    internal val syncResult: StateFlow<SyncSummary?> = currentResult
+    private val target = MutableStateFlow<ScaleDevice?>(null)
+    internal val syncTarget: StateFlow<ScaleDevice?> = target
     private var reconnectJob: Job? = null
     private var reconnects = 0
     private var cancelled = false
@@ -200,18 +213,26 @@ class ScaleRepository internal constructor(
         val receivedAt: Long,
     )
 
-    private fun sessionListener(ticket: Long) = object : ScaleSession.Listener {
-        private fun send(event: Event) = enqueue(event, ticket)
+    private fun sessionListener(ticket: Long, token: Long, device: ScaleDevice) = object : ScaleSession.Listener {
+        private fun send(event: Event) {
+            if (!connection.accepts(token, device.address) || recoveryBlocked || ticket != metricsLock.generation ||
+                (cancelled && event !is Event.SyncEnded)) {
+                if (event is Event.HistoryReady) event.onStored(false)
+                return
+            }
+            if (event is Event.Frame && event.counted) {
+                ledger.receive()
+                updateProgress()
+            }
+            events.trySend(Queued(ticket, event, token))
+        }
 
         override fun onLog(message: String) {
             send(Event.Log(message))
         }
 
         override fun onFrame(frame: ScaleFrame, source: String, counted: Boolean) {
-            val address = sessionAddress ?: return
-            val known = devices[address]
-            val device = known ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
-            send(Event.Frame(frame, source, device, counted))
+            send(Event.Frame(frame, source, device, counted && source == MeasureSource.HISTORY))
         }
 
         override fun onInfo(info: DeviceInfo) {
@@ -239,16 +260,57 @@ class ScaleRepository internal constructor(
         }
     }
 
-    private var sessionAddress: String? = null
+    private fun activeScale() = weighingAddress.takeIf {
+        pendingWeightOnly != null || _session.value?.phase == WeighPhase.Live || ignoreUntilOff
+    }
+
+    private fun routeBusy() = syncing || processingLive || activeScale() != null
+
+    private fun acceptsScale(address: String) = acceptsBroadcast(
+        choice.value.preferred, activeScale(), devices.values, address, SystemClock.elapsedRealtime(),
+    )
+
+    fun loadChoice() {
+        if (choice.value.busy || choice.value.loaded) return
+        changeChoice(null, loading = true)
+    }
+
+    fun prefer(address: String?) {
+        if (!choice.value.loaded || choice.value.busy) return
+        if (routeBusy()) {
+            choice.update { it.copy(error = "请等待称重结束或先停止同步") }
+            return
+        }
+        if (address != null && normalAddress(address) == null) return
+        changeChoice(address?.let(::normalAddress), loading = false)
+    }
+
+    private fun changeChoice(address: String?, loading: Boolean) {
+        choice.update { it.copy(busy = true, error = null) }
+        broadcastEpoch++
+        scope.launch {
+            try {
+                val selected = if (loading) deviceStore.read()?.let { requireNotNull(normalAddress(it)) }
+                else { deviceStore.save(address); address }
+                choice.value = DeviceChoice(selected, loaded = true)
+                publishNearbyDevices()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                choice.update { it.copy(busy = false, error = "常用秤设置读写失败，请重试") }
+            }
+        }
+    }
 
     fun arm() {
         if (armed || recoveryBlocked) return
         armed = true
+        loadChoice()
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
-                val on = bluetoothAdapter()?.isEnabled == true
+                val on = radioEnabled()
                 if (!on) {
                     cancelSync()
                     restartJob?.cancel()
@@ -269,10 +331,11 @@ class ScaleRepository internal constructor(
         } else {
             app.registerReceiver(receiver, filter)
         }
-        _status.update { it.copy(bluetoothOn = bluetoothAdapter()?.isEnabled == true) }
+        _status.update { it.copy(bluetoothOn = radioEnabled()) }
         scope.launch {
-            for ((ticket, event) in events) {
-                if (recoveryBlocked || ticket != metricsLock.generation) {
+            for ((ticket, event, attempt) in events) {
+                if (recoveryBlocked || ticket != metricsLock.generation ||
+                    (attempt != null && !connection.accepts(attempt, target.value?.address.orEmpty()))) {
                     if (event is Event.HistoryReady) event.onStored(false)
                     continue
                 }
@@ -283,10 +346,7 @@ class ScaleRepository internal constructor(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    if (event is Event.Frame && event.counted && event.source == MeasureSource.HISTORY) {
-                        updateProgress(progress.copy(failed = progress.failed + 1))
-                    }
-                    appendLog("处理失败：${error.message ?: error.javaClass.simpleName}")
+                    appendLog("处理称重记录失败")
                 }
             }
         }
@@ -364,7 +424,12 @@ class ScaleRepository internal constructor(
                     _session.value = null
                     _live.value = null
                     stopListening()
-                    if (syncing) finishSync(false, "恢复期间停止同步")
+                    if (syncing) {
+                        session?.close()
+                        reconnectJob?.cancel()
+                        while (ledger.progress.pending > 0) ledger.resolve(Outcome.Failed)
+                        finishSync(false, "恢复期间停止同步")
+                    }
                 }
             }
         }
@@ -517,7 +582,7 @@ class ScaleRepository internal constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                appendLog("历史指标更新失败：${error.message.orEmpty()}")
+                appendLog("历史指标更新失败")
             }
         }
     }
@@ -534,11 +599,17 @@ class ScaleRepository internal constructor(
         if (scanCallback == null) restartJob?.cancel()
         if (!prepareRadio()) {
             val adapter = bluetoothAdapter()
-            val waitingForRadio = adapter != null && !adapter.isEnabled && hasScanPermission()
+            val waitingForRadio = adapter != null && hasScanPermission() && hasConnectPermission() && !radioEnabled()
             if (!waitingForRadio) listenRequested = false
             return
         }
         ensureScan()
+    }
+
+    fun rescan() {
+        if (syncing || !inForeground || recoveryBlocked) return
+        stopScanInternal()
+        startListening()
     }
 
     fun stopListening() {
@@ -548,47 +619,52 @@ class ScaleRepository internal constructor(
         main.post { stopScanInternal() }
         _status.value = ListenStatus(
             listening = false,
-            bluetoothOn = bluetoothAdapter()?.isEnabled == true,
+            bluetoothOn = radioEnabled(),
             message = "已停止监听",
         )
     }
 
     fun syncHistory(address: String) {
-        if (recoveryBlocked || syncing || !inForeground) return
-        val adapter = bluetoothAdapter()
-        if (adapter == null || !adapter.isEnabled) {
-            _sync.value = SyncStatus(false, "请先打开蓝牙")
+        if (recoveryBlocked || syncing || !inForeground || choice.value.busy || !choice.value.loaded) return
+        if (routeBusy()) {
+            choice.update { it.copy(error = "请等待本次称重结束后重试") }
             return
         }
-        if (!hasConnectPermission()) {
-            _sync.value = SyncStatus(false, "没有蓝牙连接权限")
-            return
-        }
+        choice.update { it.copy(error = null) }
+        if (!prepareRadio()) return
         publishNearbyDevices()
-        val known = devices[address]
+        val known = selectDevice(address, devices.values, SystemClock.elapsedRealtime())
         if (known == null) {
             _sync.value = SyncStatus(false, "秤已离线，请轻踩秤面唤醒后重试")
             return
         }
         syncing = true
-        progress = SyncProgress()
+        broadcastEpoch++
+        ledger = SyncLedger()
+        target.value = known
+        _info.value = null
+        currentResult.value = SyncSummary(SyncPhase.Connecting, ledger.progress)
         cancelled = false
         reconnects = 0
-        sessionAddress = address
         restartJob?.cancel()
         main.post { stopScanInternal() }
-        _sync.value = SyncStatus(true, "正在连接 ${known.name}")
+        _sync.value = SyncStatus(true, "正在连接体脂秤")
         connect(known)
     }
 
     private fun connect(device: ScaleDevice) {
         val adapter = bluetoothAdapter()
-        if (!inForeground || cancelled || adapter?.isEnabled != true || !hasConnectPermission()) {
+        if (!inForeground || cancelled || adapter == null || !radioEnabled() || !hasConnectPermission()) {
             finishSync(false, "同步中断，请检查蓝牙和权限")
             return
         }
-        val remote = adapter.getRemoteDevice(device.address)
-        session = ScaleSession(app, remote, device.name, sessionListener(metricsLock.generation)).also { it.start() }
+        val token = connection.begin(device.address) ?: return
+        try {
+            val remote = adapter.getRemoteDevice(device.address)
+            session = ScaleSession(app, remote, sessionListener(metricsLock.generation, token, device)).also { it.start() }
+        } catch (_: SecurityException) {
+            finishSync(false, "没有连接权限")
+        }
     }
 
     fun cancelSync() {
@@ -613,43 +689,75 @@ class ScaleRepository internal constructor(
     private suspend fun handle(event: Event) {
         when (event) {
             is Event.Seen -> {
-                if (!listenRequested || syncing || !_status.value.bluetoothOn) return
-                remember(event.device)
-                val frame = event.frame ?: return
-                accept(frame, MeasureSource.BROADCAST, event.device)
+                if (!listenRequested || syncing || !_status.value.bluetoothOn || event.epoch != broadcastEpoch) return
+                if (acceptsScale(event.device.address)) acceptLive(event.frame, MeasureSource.BROADCAST, event.device)
             }
-            is Event.Count -> updateProgress(progress.copy(expected = event.count))
+            is Event.Count -> {
+                ledger.expected(event.count)
+                updateProgress()
+            }
             is Event.Frame -> {
                 if (event.source != MeasureSource.HISTORY) {
-                    accept(event.frame, event.source, event.device)
+                    if (!cancelled && acceptsScale(event.device.address)) {
+                        acceptLive(event.frame, event.source, event.device)
+                    }
                     return
                 }
-                val now = System.currentTimeMillis()
-                val frame = event.frame.atReception(now, fromHistory = true)
-                val next = when {
-                    frame == null || !frame.shouldPersist(true) -> progress.copy(rejected = progress.rejected + 1)
-                    storeFrame(frame, event.source, event.device, now, hold = false) -> progress.copy(saved = progress.saved + 1)
-                    else -> progress.copy(duplicates = progress.duplicates + 1)
+                val batch = ledger
+                var outcome = Outcome.Failed
+                try {
+                    if (cancelled) return
+                    val now = System.currentTimeMillis()
+                    val frame = event.frame.atReception(now, fromHistory = true)
+                    outcome = if (frame == null || !frame.shouldPersist(true)) Outcome.Invalid
+                    else storeFrame(frame, event.source, event.device, now, hold = false)
+                } finally {
+                    if (syncing && batch === ledger) {
+                        if (event.counted) {
+                            batch.resolve(outcome)
+                            updateProgress()
+                        } else if (outcome == Outcome.Failed) {
+                            batch.otherWriteFailed()
+                        }
+                    }
                 }
-                if (event.counted) updateProgress(next)
             }
             is Event.WeightTimeout -> {
                 if (pendingWeightOnly === event.pending) {
                     appendLog("等待阻抗超时，仅保存体重")
-                    finishPending(event.pending)
+                    processingLive = true
+                    try {
+                        finishPending(event.pending)
+                    } finally {
+                        processingLive = false
+                    }
                 }
             }
-            is Event.HistoryReady -> event.onStored(!cancelled && progress.canConfirm)
+            is Event.HistoryReady -> event.onStored(ledger.canAcknowledge(cancelled, inForeground))
             is Event.Info -> _info.value = event.info
-            is Event.Progress -> _sync.value = SyncStatus(true, event.message)
+            is Event.Progress -> {
+                if (!event.message.startsWith("正在连接")) updateProgress()
+            }
             is Event.Log -> appendLog(event.message)
             is Event.SyncEnded -> onSyncEnded(event)
         }
     }
 
-    private fun updateProgress(next: SyncProgress) {
-        progress = next
-        _sync.value = SyncStatus(true, "正在同步\n" + next.summary())
+    private fun updateProgress() {
+        currentResult.value = SyncSummary(SyncPhase.Receiving, ledger.progress)
+        _sync.value = SyncStatus(true, "正在同步")
+    }
+
+    private suspend fun acceptLive(frame: ScaleFrame, source: String, device: ScaleDevice) {
+        val state = choice.value
+        if (state.busy || !state.loaded) return
+        weighingAddress = device.address
+        processingLive = true
+        try {
+            accept(frame, source, device)
+        } finally {
+            processingLive = false
+        }
     }
 
     private suspend fun accept(raw: ScaleFrame, source: String, device: ScaleDevice) {
@@ -782,7 +890,7 @@ class ScaleRepository internal constructor(
         device: ScaleDevice,
         receivedAt: Long,
         hold: Boolean,
-    ): Boolean {
+    ): Outcome {
         val (profile, entity, id) = try {
             metricsLock.withLock {
                 val profile = refreshMetricsIfNeeded()
@@ -819,7 +927,7 @@ class ScaleRepository internal constructor(
                 duplicate = false, token = _session.value?.token ?: nextSessionToken(), saveError = error.message,
             )
             _status.update { it.copy(message = error.message.orEmpty()) }
-            return false
+            return Outcome.Failed
         }
         val saved = id > 0
         if (saved && entity.id != 0L) {
@@ -828,14 +936,19 @@ class ScaleRepository internal constructor(
             appendLog(if (frame.impedance == null) "已保存体重（$source）" else "已保存体重和阻抗（$source）")
             _saved.tryEmit(SavedMeasurement(id, entity.weightKg))
         }
-        if (!hold) return saved
+        val outcome = when {
+            !saved -> Outcome.Duplicate
+            entity.id != 0L -> Outcome.Updated
+            else -> Outcome.Inserted
+        }
+        if (!hold) return outcome
         completedWeighing = CompletedWeighing(
             device.address, frame.weightKg, SystemClock.elapsedRealtime(), frame.measuredAtMillis,
             weightOnly = if (saved && frame.impedance == null) entity.copy(id = id) else null,
             rawWeight = frame.weightRaw,
             unit = frame.unit.name,
         )
-        if (ignoreUntilOff) return saved
+        if (ignoreUntilOff) return outcome
 
         val metrics = metricsFor(profile, entity.measuredAt, frame.weightKg, frame.impedance)
         _live.value = liveFrom(frame, device, source, saved, duplicate = !saved, metrics = metrics)
@@ -853,7 +966,7 @@ class ScaleRepository internal constructor(
             duplicate = !saved,
             token = token,
         )
-        return saved
+        return outcome
     }
 
     private fun publishSession(frame: ScaleFrame, waitingForImpedance: Boolean) {
@@ -909,15 +1022,17 @@ class ScaleRepository internal constructor(
     }
 
     private fun onSyncEnded(event: Event.SyncEnded) {
+        connection.end()
+        session = null
         val wait = reconnectDelay(reconnects)
-        val address = sessionAddress
-        if (event.retryable && !cancelled && inForeground && wait != null && address != null) {
-            session = null
+        val device = target.value
+        if (event.retryable && ledger.canReconnect && !cancelled && inForeground && wait != null && device != null) {
             reconnects++
+            ledger = SyncLedger()
+            currentResult.value = SyncSummary(SyncPhase.Connecting, ledger.progress)
             _sync.value = SyncStatus(true, "连接中断，准备重连（$reconnects/2）")
             reconnectJob = scope.launch {
                 delay(wait)
-                val device = devices[address] ?: ScaleDevice(address, "小米体脂秤", 0, SystemClock.elapsedRealtime())
                 connect(device)
             }
         } else {
@@ -926,17 +1041,13 @@ class ScaleRepository internal constructor(
     }
 
     private fun finishSync(success: Boolean, message: String) {
+        val result = ledger.finish(success, cancelled, message) ?: return
+        connection.end()
         syncing = false
         session = null
-        sessionAddress = null
-        val status = when {
-            cancelled -> "已停止同步"
-            success && !progress.canConfirm -> "同步不完整，请重试"
-            else -> message
-        }
-        val text = if (progress.processed > 0 || progress.expected != null) "$status\n${progress.summary()}" else status
-        _sync.value = SyncStatus(false, text)
-        appendLog(text)
+        currentResult.value = result
+        _sync.value = SyncStatus(false, result.phase.label)
+        appendLog(result.phase.label)
         if (listenRequested) ensureScan()
     }
 
@@ -973,12 +1084,12 @@ class ScaleRepository internal constructor(
             _status.value = ListenStatus(false, false, "这台手机没有蓝牙")
             return false
         }
-        if (!adapter.isEnabled) {
-            _status.value = ListenStatus(false, false, "请先打开蓝牙")
+        if (!hasConnectPermission() || !hasScanPermission()) {
+            _status.value = ListenStatus(false, false, "请先允许蓝牙访问")
             return false
         }
-        if (!hasScanPermission()) {
-            _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
+        if (!radioEnabled()) {
+            _status.value = ListenStatus(false, false, "请先打开蓝牙")
             return false
         }
         return true
@@ -992,7 +1103,7 @@ class ScaleRepository internal constructor(
     private fun startScanInternal() {
         if (!listenRequested || !inForeground || syncing || scanCallback != null) return
         val adapter = bluetoothAdapter()
-        if (adapter == null || !adapter.isEnabled) {
+        if (adapter == null || !radioEnabled()) {
             _status.value = ListenStatus(false, false, "请先打开蓝牙")
             return
         }
@@ -1000,7 +1111,12 @@ class ScaleRepository internal constructor(
             _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
             return
         }
-        val scanner = adapter.bluetoothLeScanner ?: return retryScan("蓝牙扫描暂不可用")
+        val scanner = try {
+            adapter.bluetoothLeScanner ?: return retryScan("蓝牙扫描暂不可用")
+        } catch (_: SecurityException) {
+            _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
+            return
+        }
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (scanCallback === this && listenRequested && !syncing) onResult(result)
@@ -1032,6 +1148,7 @@ class ScaleRepository internal constructor(
             _status.value = ListenStatus(false, true, "没有蓝牙扫描权限")
             return
         }
+        broadcastEpoch++
         scanCallback = callback
         _status.value = ListenStatus(true, true, "正在监听。赤脚站稳，直到体重数字稳定")
         appendLog("开始扫描")
@@ -1053,7 +1170,7 @@ class ScaleRepository internal constructor(
         if (!listenRequested || !inForeground || syncing) return
         val wait = scanRetryDelay(++scanFailures)
         val message = if (wait == null) "$reason，请点重新扫描" else "$reason，${wait / 1000} 秒后重试"
-        _status.value = ListenStatus(false, bluetoothAdapter()?.isEnabled == true, message)
+        _status.value = ListenStatus(false, radioEnabled(), message)
         appendLog(message)
         if (wait != null) restartJob = scope.launch {
             delay(wait)
@@ -1063,6 +1180,7 @@ class ScaleRepository internal constructor(
 
     @SuppressLint("MissingPermission")
     private fun stopScanInternal() {
+        broadcastEpoch++
         val callback = scanCallback ?: return
         scanCallback = null
         try {
@@ -1083,13 +1201,31 @@ class ScaleRepository internal constructor(
         }
         val payload = payloadOf(record)
         if (!isCandidate(name, record?.serviceUuids, payload)) return
+        val address = try {
+            normalAddress(result.device.address) ?: return
+        } catch (_: SecurityException) {
+            return
+        }
+        val seen = result.timestampNanos / 1_000_000L
+        if (!freshAdvertisement(seen, devices[address]?.lastSeenElapsedMs, SystemClock.elapsedRealtime())) return
         val device = ScaleDevice(
-            address = result.device.address,
+            address = address,
             name = if (name.isNullOrBlank()) "小米体脂秤" else name,
             rssi = result.rssi,
-            lastSeenElapsedMs = SystemClock.elapsedRealtime(),
+            lastSeenElapsedMs = seen,
         )
-        enqueue(Event.Seen(device, payload?.let(ScaleParser::parseV2)))
+        remember(device)
+        val frame = payload?.let(ScaleParser::parseV2) ?: return
+        val state = choice.value
+        if (state.busy || !state.loaded) return
+        val epoch = broadcastEpoch
+        val ticket = metricsLock.generation
+        if (!acceptsScale(device.address)) return
+        // Allow concurrent advertisements to arrive before treating an unpaired scale as unique.
+        scope.launch {
+            if (state.preferred == null) delay(600)
+            if (epoch == broadcastEpoch) enqueue(Event.Seen(device, frame, epoch), ticket)
+        }
     }
 
     private fun payloadOf(record: android.bluetooth.le.ScanRecord?): ByteArray? {
@@ -1109,8 +1245,8 @@ class ScaleRepository internal constructor(
 
     private fun publishNearbyDevices() {
         val now = SystemClock.elapsedRealtime()
-        devices.values.removeAll { now - it.lastSeenElapsedMs >= DEVICE_EXPIRY_MS }
-        _deviceList.value = devices.values.sortedByDescending { it.rssi }
+        devices.values.removeAll { now - it.lastSeenElapsedMs > DEVICE_EXPIRY_MS }
+        _deviceList.value = nearbyDevices(choice.value.preferred, devices.values, now)
 
         val oldest = devices.values.minOfOrNull { it.lastSeenElapsedMs }
         if (oldest == null) {
@@ -1118,7 +1254,7 @@ class ScaleRepository internal constructor(
             deviceExpiryJob = null
         } else if (deviceExpiryJob == null) {
             deviceExpiryJob = scope.launch {
-                delay(oldest + DEVICE_EXPIRY_MS - now)
+                delay(oldest + DEVICE_EXPIRY_MS + 1 - now)
                 deviceExpiryJob = null
                 publishNearbyDevices()
             }
@@ -1132,6 +1268,12 @@ class ScaleRepository internal constructor(
             while (logLines.size > 80) logLines.removeFirst()
             _logs.value = logLines.toList()
         }
+    }
+
+    private fun radioEnabled(): Boolean = try {
+        hasConnectPermission() && bluetoothAdapter()?.isEnabled == true
+    } catch (_: SecurityException) {
+        false
     }
 
     private fun bluetoothAdapter(): BluetoothAdapter? {
@@ -1154,7 +1296,7 @@ class ScaleRepository internal constructor(
     }
 
     private sealed interface Event {
-        data class Seen(val device: ScaleDevice, val frame: ScaleFrame?) : Event
+        data class Seen(val device: ScaleDevice, val frame: ScaleFrame, val epoch: Long) : Event
         data class Count(val count: Int) : Event
         data class Frame(val frame: ScaleFrame, val source: String, val device: ScaleDevice, val counted: Boolean) : Event
         data class WeightTimeout(val pending: PendingFrame) : Event
@@ -1166,7 +1308,6 @@ class ScaleRepository internal constructor(
     }
 
     private companion object {
-        const val DEVICE_EXPIRY_MS = 25_000L
         fun scanSettings(legacyOnly: Boolean): ScanSettings {
             return ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)

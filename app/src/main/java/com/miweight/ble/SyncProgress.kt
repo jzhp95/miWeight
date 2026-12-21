@@ -6,16 +6,18 @@ internal data class SyncProgress(
     val duplicates: Int = 0,
     val rejected: Int = 0,
     val failed: Int = 0,
+    val updated: Int = 0,
+    val pending: Int = 0,
 ) {
-    val processed get() = saved + duplicates + rejected + failed
-    val canConfirm get() = failed == 0 && rejected == 0 && (expected == null || processed == expected)
+    val processed get() = saved + updated + duplicates + rejected + failed
+    val received get() = processed + pending
+    val canConfirm get() = pending == 0 && failed == 0 && rejected == 0 && (expected == null || processed == expected)
 
     fun summary(): String = buildString {
-        append("已处理 $processed")
+        append("已接收 $received")
         expected?.let { append(" / $it") }
-        append(" 条\n新增 $saved · 重复 $duplicates")
-        if (rejected > 0) append(" · 异常 $rejected")
-        if (failed > 0) append(" · 失败 $failed")
+        append(" 条\n新增 $saved · 更新 $updated · 重复 $duplicates")
+        append("\n无效 $rejected · 失败 $failed · 待处理 $pending")
     }
 }
 

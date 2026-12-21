@@ -26,6 +26,7 @@ internal fun AccountScreen(
     vm: MeasureViewModel,
     history: List<com.miweight.data.MeasurementEntity>,
     now: java.time.ZonedDateTime,
+    onDevices: () -> Unit,
     onHistory: () -> Unit,
     onProfile: () -> Unit,
     onSettings: () -> Unit,
@@ -43,7 +44,7 @@ internal fun AccountScreen(
         val current = firstCurrent(history, now.toInstant().toEpochMilli())
         val goalNote = goal?.progress(current?.weightKg?.toCentiKg(), now.toLocalDate())?.label.orEmpty()
         MenuLine(Icons.Outlined.Flag, "体重目标", goalNote, onGoal)
-        ScaleButton(vm, showLabel = true)
+        ScaleButton(vm, onDevices, showLabel = true)
         MenuLine(Icons.Outlined.History, "称重记录", "${history.size} 条", onHistory)
         MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.requestAll(history) }
         MenuLine(Icons.Outlined.Folder, "数据管理", "备份与回收站", onSettings)

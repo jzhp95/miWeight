@@ -114,3 +114,40 @@ versionName 2.4.0，versionCode 8。候选包 `app/build/outputs/apk/debug/app-d
 - 5–7。完整恢复按源格式计算容量。备份优先写 v3，仅在空标签导致 v3 超出 32 MiB 且旧格式可无损容纳时回退，v1 还要求没有目标。上限不变，临界旧数据添加标签前可能需要清理空间。仅改注释保留原时间及去重键。外部备份拒绝超过 500 字的备注，私有回滚快照保留原读取策略。
 
 执行 `./gradlew --offline --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` 成功。249 项通过，含 17 项针对性回归，失败、错误、跳过均为 0。Lint 0 错误、10 条既有警告。检查生成的建表语句，tagsMask 默认值为 0。32 MiB 样本验证了解码、容量判断和重新编码。按本地数据库约束未运行 Room 迁移、写库及恢复测试。小屏、读屏、输入、系统分享、时区切换与蓝牙仍待真机验证。未安装或改动手机数据。
+
+## 2.5.0 设备选择、同步结果与排障 · 2026-12-21
+
+基于 main 的 df6c1af，开工时工作区干净。app/build.gradle.kts 改为 2.5.0 / 9。未引入依赖、权限、后台服务或配置开关。生产源码路径相对 app/src/main/java/com/miweight，测试路径相对 app/src/test/java/com/miweight。
+
+### V250-1 设备路由
+
+- ble/DevicePolicy.kt、ble/ScaleRepository.kt、data/DeviceStore.kt。设备地址规范化，按常用、最近出现、信号强度排序。使用扫描事件的单调时钟，超过 30 秒淘汰，拒绝倒序的旧广播。单台未绑定时保留自动记录，在处理前留 600 ms 收集同时到达的广播并复查。多台时必须确认常用秤，已经开始的称重只继续接收原秤。常用设备离线时不转到其他设备。用户仍可手动点选其他设备同步其历史。
+- 常用地址由应用单例仓库持有的独立 Preferences DataStore 写入 noBackupFilesDir。加载失败暂停接收，可重试。取消常用不清记录。复核 MiWeightApplication.kt 的恢复后 arm 和前后台入口，沿用现有仓库生命周期。
+- ble/DevicePolicyTest.kt 共 6 项，覆盖同名、地址去重、弱信号优先、离线、30 秒边界、会话中第二台秤出现、同地址重连和旧令牌。
+
+### V250-2 同步记账
+
+- ble/SyncProgress.kt、ble/SyncSummary.kt、ble/ScaleSession.kt、ble/ScaleRepository.kt。每次连接捕获设备和令牌，回调入口与队列取出时均校验。仅 counted 历史帧进入分母，先登记待处理，再按实际存储结果归类。新增和原记录补全阻抗分开。确认仍由原协议结束信号触发，取消、退后台、数量不符、待写、无效或写入失败均阻止确认。重试沿用原去重键。最近一次结果仅存内存。
+- ble/SyncSummaryTest.kt 共 4 项。10 帧中新增 5、更新 1、重复 2、无效 1、失败 1，待写清零仍为部分成功。另测未完成的末帧、重复结束、取消、超时、非计数写入异常及退后台。
+
+### V250-3 设备页
+
+- ui/Root.kt、ui/MeasureScreen.kt、ui/AccountScreen.kt、ui/DeviceScreen.kt、ui/DeviceStatus.kt、ui/ViewModels.kt。今天的蓝牙图标和我的体脂秤进入 devices。支持授权与设置返回复查、开启蓝牙、重新扫描、设备详情、常用设置、手动同步、取消、重试、预览后复制诊断。沿用 ui/MeasurementStatus.kt 的单条记录文案，设备会话另行展示。
+- ui/DeviceStatusTest.kt 共 3 项。验证缺权限优先、永久拒绝、取消保留新增数、断开重试，以及诊断不回显合成地址、体重、姓名或原始帧。连接日志去掉地址、报文字节和未处理异常。
+
+### 验证与限制
+
+首次定向运行在编译测试时按预期失败，缺少 selectDevice、SyncLedger、DeviceAction。补充会话锁定及过期广播断言时也先确认测试失败。实现后执行以下命令，定向 13 项通过。
+
+```sh
+./gradlew --offline :app:testDebugUnitTest --tests com.miweight.ble.DevicePolicyTest --tests com.miweight.ble.SyncSummaryTest --tests com.miweight.ui.DeviceStatusTest
+./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+全量命令退出码 0。JUnit XML 共 262 项，失败、错误、跳过均为 0。首次全量发现 1 条新增 UseKtx，改用 toUri 后重跑，Lint 0 错误、10 条警告，逐条与 2.4.0 工作区基线一致。aapt 核对 app/build/outputs/apk/debug/app-debug.apk 为 com.miweight，versionName 2.5.0，versionCode 9。git diff --check 通过。
+
+- G01、G02、G04、G05、G10、G11 沿用全量 JVM 回归。Room 4、迁移链、QINGHENG/1～3 读写、CSV 及两处导出确认入口未变。检查本机 Docker MySQL 正在运行。生产 Room 与 MySQL 不同，未执行数据库测试、实际恢复及文件选择器测试。
+- G03、G06、G07、G12 有状态机、诊断文本测试与入口静态核查。实际蓝牙、DataStore 持久化、进程终止、权限与剪贴板待验证。成员、提醒和组件尚未引入，不适用。
+- G08 未做真机截图、横屏、小屏、大字或读屏操作。G09 在 arm64、JDK 21 上沿用 Acceptance240Test 的合成筛选采样，0、1、500、50000 条各 5 轮中位数约 0.002、0.005、0.64、23.78 ms。未计数据库、蓝牙吞吐、界面耗时或峰值内存。
+- 真机待验路径为今天 → 我的体脂秤 → 拒绝权限与设置返回 → 唤醒两台秤 → 选择弱信号常用秤 → 常用秤离线 → 重新唤醒并同步 → 中途取消、断开、退后台后重试 → 检查已存记录和秤端确认 → 预览、取消、确认复制 → 重启核对偏好与摘要。还需核对手动指定另一台秤的历史同步和取消常用后记录保持不变。
+- 未操作手机、真实备份，未提交、推送或发布。下版接续点为 2.6.0 称重日历、习惯提醒与桌面组件。

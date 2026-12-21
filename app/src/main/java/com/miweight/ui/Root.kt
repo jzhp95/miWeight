@@ -52,6 +52,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 
 private object Routes {
+    const val DEVICES = "devices"
     const val TODAY = "today"
     const val WEIGH = "weigh"
     const val HISTORY = "history"
@@ -116,8 +117,8 @@ private fun ReadyRoot() {
 
     val current by nav.currentBackStackEntryAsState()
     val route = current?.destination?.route
-    LaunchedEffect(session?.token, route == Routes.SETTINGS) {
-        if (session != null && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
+    LaunchedEffect(session?.token, route == Routes.SETTINGS || route == Routes.DEVICES) {
+        if (session != null && route != Routes.DEVICES && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
             nav.navigate(Routes.WEIGH) { launchSingleTop = true }
         }
     }
@@ -134,6 +135,7 @@ private fun ReadyRoot() {
             composable(Routes.TODAY) {
                 Journal(
                     vm = weighVm,
+                    onDevices = { nav.navigate(Routes.DEVICES) { launchSingleTop = true } },
                     onManual = { nav.navigate(Routes.MANUAL) },
                     onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                     onOpenHistory = { nav.navigate(Routes.HISTORY) },
@@ -142,6 +144,9 @@ private fun ReadyRoot() {
                     onOpenGoal = { nav.navigate(Routes.GOAL) },
                     onOpenReport = { period, start -> nav.navigate(reportRoute(period, start)) },
                 )
+            }
+            composable(Routes.DEVICES) {
+                DeviceScreen(weighVm) { nav.popBackStack() }
             }
             composable(Routes.HISTORY) {
                 HistoryScreen(
@@ -219,6 +224,7 @@ private enum class Tab(val title: String) { Today("今天"), Trends("趋势"), A
 @Composable
 private fun Journal(
     vm: MeasureViewModel,
+    onDevices: () -> Unit,
     onManual: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -245,7 +251,7 @@ private fun Journal(
             state.SaveableStateProvider(selected.name) {
                 when (selected) {
                     Tab.Today -> MeasureScreen(
-                        vm, history, now, onManual, onOpenProfile, onOpenRecord, onOpenGoal, onOpenReport,
+                        vm, history, now, onDevices, onManual, onOpenProfile, onOpenRecord, onOpenGoal, onOpenReport,
                     ) { selected = Tab.Trends }
                     Tab.Trends -> TrendsScreen(
                         history,
@@ -255,7 +261,7 @@ private fun Journal(
                         onOpenRecord,
                         onOpenReport,
                     )
-                    Tab.Account -> AccountScreen(vm, history, now, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
+                    Tab.Account -> AccountScreen(vm, history, now, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }
         }
