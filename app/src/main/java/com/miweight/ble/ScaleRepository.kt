@@ -352,11 +352,17 @@ class ScaleRepository internal constructor(
         }
     }
 
+    internal suspend fun hasReading(window: com.miweight.data.TodayWindow) = metricsLock.withLock {
+        dao.hasReading(window.start, window.through)
+    }
+
     fun observePair(left: Long, right: Long) = dao.observePair(left, right)
 
     fun observe(id: Long): Flow<MeasurementEntity?> = dao.observe(id)
 
     val trash = dao.observeTrash()
+
+    private fun refreshWidget() = (app as com.miweight.MiWeightApplication).updateWidget()
 
     suspend fun delete(id: Long) = metricsLock.withLock {
         val deletedAt = System.currentTimeMillis()
@@ -364,11 +370,13 @@ class ScaleRepository internal constructor(
         withContext(Dispatchers.IO) { capacity.measure(::currentArchive).checkTrash(row, deletedAt) }
         capacity.invalidate()
         check(dao.trash(id, deletedAt) == 1)
+        refreshWidget()
     }
 
     suspend fun restoreRow(id: Long) = metricsLock.withLock {
         capacity.invalidate()
         check(dao.restore(id) == 1)
+        refreshWidget()
     }
 
     suspend fun purge(id: Long) = metricsLock.withLock {
@@ -380,7 +388,7 @@ class ScaleRepository internal constructor(
 
     private suspend fun insertChecked(entity: MeasurementEntity): Long = withContext(Dispatchers.IO) {
         if (dao.findIdByDedupKey(entity.dedupKey) != null) return@withContext -1L
-        capacity.insert(entity, ::currentArchive, dao::insert)
+        capacity.insert(entity, ::currentArchive, dao::insert).also { if (it > 0) refreshWidget() }
     }
 
     internal suspend fun archive() = metricsLock.withLock { currentArchive() }
@@ -409,7 +417,10 @@ class ScaleRepository internal constructor(
             capacity.invalidate()
             if (backup == null) {
                 snapshots.save(before, "合并前")
-                withContext(NonCancellable) { db.withTransaction { dao.insertAll(plan.additions) } }
+                withContext(NonCancellable) {
+                    db.withTransaction { dao.insertAll(plan.additions) }
+                    refreshWidget()
+                }
                 return@withLock
             }
             val recalculate = profileStore.needsRecalculation.first()
@@ -432,6 +443,7 @@ class ScaleRepository internal constructor(
                     }
                 }
             }
+            refreshWidget()
         }
     }
 
@@ -506,6 +518,7 @@ class ScaleRepository internal constructor(
             }
             capacity.invalidate()
             dao.update(listOf(replacement))
+            refreshWidget()
         }
 
     internal suspend fun addManualMeasurement(entry: ManualMeasurement, note: String?, tagsMask: Int = 0): Long =

@@ -43,6 +43,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.round
@@ -356,6 +358,23 @@ private fun Calendar(today: LocalDate, dates: Set<LocalDate>, onDay: (LocalDate)
         Text("${month.year}年${month.monthValue}月", Modifier.width(128.dp), textAlign = TextAlign.Center)
         IconButton(onClick = { shift++ }, enabled = shift < 0) { Icon(Icons.Outlined.ChevronRight, "下个月") }
     }
+    val stats by key(dates, today, month) {
+        produceState<Streak?>(null) {
+            value = withContext(Dispatchers.Default) { streak(dates, today, month) }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        listOf(
+            (if (shift == 0) "本月记录" else "当月记录") to stats?.monthDays,
+            "当前连续" to stats?.current,
+            "最长连续" to stats?.longest,
+        ).forEach { (label, count) ->
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(count?.let { "$it 天" } ?: "—", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = MiPalette.Selected)
+                Text(label, fontSize = 13.sp, color = MiPalette.Muted)
+            }
+        }
+    }
     Row {
         "日一二三四五六".forEach {
             Text(it.toString(), Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp, color = MiPalette.Muted)
@@ -370,7 +389,7 @@ private fun Calendar(today: LocalDate, dates: Set<LocalDate>, onDay: (LocalDate)
                     val date = month.atDay(day)
                     val marked = date in dates
                     val active = date == today
-                    Box(Modifier.weight(1f).height(38.dp).semantics {
+                    Box(Modifier.weight(1f).height(48.dp).semantics {
                         contentDescription = date.asBirthday() + if (marked) "，有记录" else "，无记录"
                     }.clickable(enabled = marked) { onDay(date) },
                         contentAlignment = Alignment.Center) {

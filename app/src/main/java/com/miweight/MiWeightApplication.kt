@@ -15,6 +15,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import com.miweight.data.TodayWindow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +31,21 @@ class MiWeightApplication : Application() {
     lateinit var profileStore: ProfileStore
         private set
     internal val startup = MutableStateFlow<StartupPhase>(StartupPhase.Checking)
+
+    internal val reminders by lazy { Reminders(this) }
+    private val widgetUpdates = Channel<Unit>(Channel.CONFLATED)
+    internal fun updateWidget() { widgetUpdates.trySend(Unit) }
+
+    internal suspend fun hasReading(window: TodayWindow): Boolean? = try {
+        withTimeoutOrNull(4_000) {
+            if (startup.first { it !is StartupPhase.Checking } == StartupPhase.Ready) repository.hasReading(window)
+            else null
+        }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        null
+    }
 
     private lateinit var snapshots: Snapshots
     private lateinit var journal: RestoreJournal
@@ -38,11 +59,34 @@ class MiWeightApplication : Application() {
         profileStore = ProfileStore(this)
         snapshots = Snapshots(noBackupFilesDir.resolve("snapshots"))
         journal = RestoreJournal(noBackupFilesDir.resolve("restore"))
+        appScope.launch(Dispatchers.IO) {
+            for (update in widgetUpdates) {
+                delay(250)
+                widgetUpdates.tryReceive()
+                try {
+                    TodayWidget.refresh(this@MiWeightApplication)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // A removed widget must never interfere with measurement writes.
+                }
+            }
+        }
         appScope.launch { inspectStartup() }
     }
 
     fun onActivityForeground() {
         foreground = true
+        appScope.launch(Dispatchers.IO) {
+            try {
+                reminders.rearm()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // The reminder screen can still read or replace the local plan.
+            }
+        }
+        updateWidget()
         if (startup.value is StartupPhase.Ready && ::repository.isInitialized) repository.onAppForeground()
     }
 
@@ -60,6 +104,7 @@ class MiWeightApplication : Application() {
     internal suspend fun enterRecoveryBlock() {
         val names = withContext(Dispatchers.IO) { snapshots.list().map { it.name } }
         startup.value = StartupPhase.Blocked(RECOVERY_BLOCKED_MESSAGE, names)
+        updateWidget()
     }
 
     private suspend fun inspectStartup() {
@@ -79,6 +124,7 @@ class MiWeightApplication : Application() {
             }
             repository.arm()
             startup.value = StartupPhase.Ready
+            if (foreground) updateWidget()
             if (foreground) repository.onAppForeground()
         }
     }

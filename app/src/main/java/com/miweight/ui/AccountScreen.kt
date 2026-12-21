@@ -26,6 +26,7 @@ internal fun AccountScreen(
     vm: MeasureViewModel,
     history: List<com.miweight.data.MeasurementEntity>,
     now: java.time.ZonedDateTime,
+    onReminders: () -> Unit,
     onDevices: () -> Unit,
     onHistory: () -> Unit,
     onProfile: () -> Unit,
@@ -48,6 +49,7 @@ internal fun AccountScreen(
         MenuLine(Icons.Outlined.History, "称重记录", "${history.size} 条", onHistory)
         MenuLine(Icons.Outlined.FileDownload, "导出记录", "CSV") { exportVm.requestAll(history) }
         MenuLine(Icons.Outlined.Folder, "数据管理", "备份与回收站", onSettings)
+        MenuLine(Icons.Outlined.Notifications, "称重提醒", "", onReminders)
         exportVm.message?.let { Text(it, color = MiPalette.Obese) }
         ExportConsentDialog(exportVm)
         Text("轻衡  $version", Modifier.padding(top = 36.dp).align(Alignment.CenterHorizontally), color = MiPalette.Muted)

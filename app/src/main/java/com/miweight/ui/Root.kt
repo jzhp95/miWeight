@@ -52,6 +52,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 
 private object Routes {
+    const val REMINDERS = "reminders"
     const val DEVICES = "devices"
     const val TODAY = "today"
     const val WEIGH = "weigh"
@@ -66,13 +67,13 @@ private object Routes {
 }
 
 @Composable
-fun MiWeightRoot() {
+fun MiWeightRoot(todayRequested: Boolean = false, onOpened: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as MiWeightApplication
     val phase by app.startup.collectAsState()
     when (val current = phase) {
         StartupPhase.Checking -> RecoveryWait()
         is StartupPhase.Blocked -> RecoveryBlocked(current.reason, current.snapshots) { app.retryRecovery() }
-        StartupPhase.Ready -> ReadyRoot()
+        StartupPhase.Ready -> ReadyRoot(todayRequested, onOpened)
     }
 }
 
@@ -110,15 +111,20 @@ private fun RecoveryBlocked(reason: String, snapshots: List<String>, onRetry: ()
 }
 
 @Composable
-private fun ReadyRoot() {
+private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
     val nav = rememberNavController()
     val weighVm: MeasureViewModel = viewModel()
     val session by weighVm.weighSession.collectAsState()
 
     val current by nav.currentBackStackEntryAsState()
     val route = current?.destination?.route
-    LaunchedEffect(session?.token, route == Routes.SETTINGS || route == Routes.DEVICES) {
-        if (session != null && route != Routes.DEVICES && route != Routes.SETTINGS && route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
+    LaunchedEffect(todayRequested, route) {
+        if (todayRequested && route != null && route != Routes.TODAY) nav.popBackStack(Routes.TODAY, false)
+    }
+    val deferWeigh = route == Routes.SETTINGS || route == Routes.DEVICES || route == Routes.REMINDERS
+    LaunchedEffect(session?.token, deferWeigh) {
+        if (!todayRequested && session != null && !deferWeigh &&
+            route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
             nav.navigate(Routes.WEIGH) { launchSingleTop = true }
         }
     }
@@ -135,6 +141,9 @@ private fun ReadyRoot() {
             composable(Routes.TODAY) {
                 Journal(
                     vm = weighVm,
+                    todayRequested = todayRequested,
+                    onOpened = onOpened,
+                    onReminders = { nav.navigate(Routes.REMINDERS) { launchSingleTop = true } },
                     onDevices = { nav.navigate(Routes.DEVICES) { launchSingleTop = true } },
                     onManual = { nav.navigate(Routes.MANUAL) },
                     onOpenSettings = { nav.navigate(Routes.SETTINGS) },
@@ -144,6 +153,9 @@ private fun ReadyRoot() {
                     onOpenGoal = { nav.navigate(Routes.GOAL) },
                     onOpenReport = { period, start -> nav.navigate(reportRoute(period, start)) },
                 )
+            }
+            composable(Routes.REMINDERS) {
+                ReminderScreen(onBack = { nav.popBackStack() })
             }
             composable(Routes.DEVICES) {
                 DeviceScreen(weighVm) { nav.popBackStack() }
@@ -224,6 +236,9 @@ private enum class Tab(val title: String) { Today("今天"), Trends("趋势"), A
 @Composable
 private fun Journal(
     vm: MeasureViewModel,
+    todayRequested: Boolean,
+    onOpened: () -> Unit,
+    onReminders: () -> Unit,
     onDevices: () -> Unit,
     onManual: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -234,6 +249,12 @@ private fun Journal(
     onOpenReport: (ReportPeriod, LocalDate) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(Tab.Today) }
+    LaunchedEffect(todayRequested) {
+        if (todayRequested) {
+            selected = Tab.Today
+            onOpened()
+        }
+    }
     val state = rememberSaveableStateHolder()
     val history by vm.history.collectAsState()
     var tick by remember { mutableStateOf(Instant.now()) }
@@ -261,7 +282,7 @@ private fun Journal(
                         onOpenRecord,
                         onOpenReport,
                     )
-                    Tab.Account -> AccountScreen(vm, history, now, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
+                    Tab.Account -> AccountScreen(vm, history, now, onReminders, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }
         }

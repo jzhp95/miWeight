@@ -12,6 +12,9 @@ internal const val LATEST_ON_OR_BEFORE =
 
 @Dao
 interface MeasurementDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM measurements WHERE deletedAt IS NULL AND measuredAt BETWEEN :start AND :through)")
+    suspend fun hasReading(start: Long, through: Long): Boolean
+
     @Query("SELECT * FROM measurements WHERE deletedAt IS NULL ORDER BY measuredAt DESC, id DESC")
     fun observeAll(): Flow<List<MeasurementEntity>>
 

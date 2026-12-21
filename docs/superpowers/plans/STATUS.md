@@ -151,3 +151,36 @@ versionName 2.4.0，versionCode 8。候选包 `app/build/outputs/apk/debug/app-d
 - G08 未做真机截图、横屏、小屏、大字或读屏操作。G09 在 arm64、JDK 21 上沿用 Acceptance240Test 的合成筛选采样，0、1、500、50000 条各 5 轮中位数约 0.002、0.005、0.64、23.78 ms。未计数据库、蓝牙吞吐、界面耗时或峰值内存。
 - 真机待验路径为今天 → 我的体脂秤 → 拒绝权限与设置返回 → 唤醒两台秤 → 选择弱信号常用秤 → 常用秤离线 → 重新唤醒并同步 → 中途取消、断开、退后台后重试 → 检查已存记录和秤端确认 → 预览、取消、确认复制 → 重启核对偏好与摘要。还需核对手动指定另一台秤的历史同步和取消常用后记录保持不变。
 - 未操作手机、真实备份，未提交、推送或发布。下版接续点为 2.6.0 称重日历、习惯提醒与桌面组件。
+
+## 2.6.0 称重日历、习惯提醒与桌面组件 · 2026-12-21
+
+从本地 2.5.0 / 9 继续实施，HEAD 仍为 df6c1af。保留未提交的 2.5.0 工作，当前候选包含两版变更。app/build.gradle.kts 升为 2.6.0 / 10。以下源码路径相对 app/src/main/java/com/miweight。
+
+### V260-1 日历与日程
+
+复用 ui/TrendsScreen.kt 中现有日历及日期明细。ui/Streak.kt 按有效自然日去重，按所选月统计完成天数，当前连续允许从昨天起算，最长连续覆盖全部历史。data/ReminderSchedule.kt 使用本地日期，严格计算未来时刻，夏令时空洞移动到首个有效时刻，重叠取较早偏移。StreakTest 2 项、ReminderScheduleTest 4 项通过。
+
+### V260-2 本地提醒
+
+ui/AccountScreen.kt、ui/Root.kt、ui/ReminderScreen.kt、MainActivity.kt、MiWeightApplication.kt、ReminderReceiver.kt、data/ReminderStore.kt、data/ReminderDelivery.kt、AndroidManifest.xml 和 res/drawable/ic_reminder.xml。保存时才申请通知权限，拒绝保留当前页面草稿。独立 DataStore 位于 noBackupFilesDir，星期、时间、代次和已处理日期不进用户备份。单次非精确闹钟，系统可能延迟。前台启动、开机、升级、时间与时区变化重新调度。换日广播仅刷新组件，避免替换午夜待送提醒。
+
+保存、删除和接收串行处理。新代次写入前保留旧闹钟，落盘失败取消新闹钟。接收先排下次，再检查计划与当天记录。当天已记录或记录不可读时跳过；发送前先持久化已处理日期，防止通知重复。若此后进程被杀，当次可能漏发。ReminderDeliveryTest 7 项通过，含重复、跨日、旧代次、时间不符、权限撤销、标记失败、记录删除和删除计划后的模拟回调。真实系统调度与重启未测。
+
+### V260-3 桌面组件
+
+TodayWidget.kt、ui/WidgetModel.kt、data/MeasurementDao.kt、ble/ScaleRepository.kt、res/layout/widget_today.xml、res/xml 与 res/xml-v31 下的 today_widget.xml、res/drawable/widget_surface.xml、res/values/strings.xml。组件只显示日期与当天状态，读取失败显示「打开轻衡查看」。点击和通知共用显式不可变 PendingIntent。新增、修改、移入回收站、撤销、合并、恢复后合并刷新请求。存在组件时才安排下一次本地午夜刷新。WidgetModelTest 3 项通过。核对 Room 生成 SELECT EXISTS 绑定日初与当前时间，排除已删除行。无日期索引时无匹配可能扫描全表，未增加索引或更改库版本。
+
+### 本地证据与待验
+
+首次定向编译测试因缺少 Streak、nextOccurrence、ReminderSchedule 和 todayWindow 按预期失败。实现后首批 14 项定向通过，再增加 2 项交付异常测试。最终全量包含 16 项本版测试。
+
+```sh
+./gradlew --offline :app:testDebugUnitTest --tests com.miweight.data.ReminderScheduleTest --tests com.miweight.ui.StreakTest --tests com.miweight.data.ReminderDeliveryTest --tests com.miweight.ui.WidgetModelTest
+./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+- 全量退出码 0，JUnit XML 278 项，失败、错误、跳过均为 0。首轮 Lint 新增 targetCellWidth 和 targetCellHeight 两项兼容警告，拆分 Android 12 资源后复跑 0 错误、10 条既有警告。aapt 确认 app/build/outputs/apk/debug/app-debug.apk 为 com.miweight 2.6.0 / 10，两个接收器、通知和开机权限存在，无精确闹钟权限。git diff --check 通过。
+- G01、G02、G04、G05、G06、G10、G11 复用全量 JVM 逻辑测试及静态核对。Room 4、旧备份 QINGHENG/1～3、CSV 和导出确认入口未改变。本机 Docker MySQL 已运行，无法代验生产 Room，未执行数据库测试。实际迁移、恢复、文件选择器及蓝牙仍待验证。
+- G03、G07、G08、G12 复核入口、隐私文案、过期代次与异常路径。未用合成截图替代真机。待手验趋势翻月和日期明细、提醒拒绝后再授权、旋转、编辑替换、删除重启、系统延迟、跨时区、通知冷暖启动、桌面 2×1 尺寸及删除末条后刷新。另验小屏、大字、横屏、深色与读屏。家庭成员尚未引入。
+- G09 在 arm64、JDK 21 运行既有合成历史筛选，0、1、500、50000 行各 5 轮中位数约 0.002、0.005、0.90、17.41 ms。此为历史筛选采样，未实测桌面刷新耗时、日历渲染、数据库和峰值内存。
+- 未提交、推送、安装或操作用户备份。下版接续点为 2.7.0 备份隐私与恢复演练。
