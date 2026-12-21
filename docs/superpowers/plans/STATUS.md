@@ -184,3 +184,38 @@ TodayWidget.kt、ui/WidgetModel.kt、data/MeasurementDao.kt、ble/ScaleRepositor
 - G03、G07、G08、G12 复核入口、隐私文案、过期代次与异常路径。未用合成截图替代真机。待手验趋势翻月和日期明细、提醒拒绝后再授权、旋转、编辑替换、删除重启、系统延迟、跨时区、通知冷暖启动、桌面 2×1 尺寸及删除末条后刷新。另验小屏、大字、横屏、深色与读屏。家庭成员尚未引入。
 - G09 在 arm64、JDK 21 运行既有合成历史筛选，0、1、500、50000 行各 5 轮中位数约 0.002、0.005、0.90、17.41 ms。此为历史筛选采样，未实测桌面刷新耗时、日历渲染、数据库和峰值内存。
 - 未提交、推送、安装或操作用户备份。下版接续点为 2.7.0 备份隐私与恢复演练。
+
+## 2.7.0 备份隐私与恢复演练 · 2026-12-21
+
+从 main 1d58563、2.6.0 / 10 的干净工作区实施。app/build.gradle.kts 改为 2.7.0 / 11。沿用已有 JCA、Compose、SAF 和 JUnit。源码路径相对 app/src/main/java/com/miweight。
+
+### V270-1 口令封装
+
+data/ProtectedArchive.kt 新增 QHE1。文件头为 4 字节标识、16 字节随机盐、12 字节随机 nonce，完整头作为 AAD。使用 PBKDF2WithHmacSHA256、600000 次、256 位密钥、AES/GCM/NoPadding 及 128 位认证标签。只在认证完成后调用 ArchiveCodec。口令原文比较，12 至 128 个 Unicode 码点，禁止全空白。清除调用方传入的口令数组、派生规格和临时密钥数组。外层最多 34 MiB，保留内层 32 MiB 与 50000 条限制。Archive.kt 和 Snapshots.kt 未改，沿用 2.4.0 临界无损编码策略与本机私有 .qh 快照。
+
+ProtectedArchiveTest 6 项覆盖中英文与补充字符、空格、独立 JCA 解读、随机性、错误口令、截断、各段变更、超限及分块短读。仅有 JVM 互读证据。参考 Android [SecretKeyFactory](https://developer.android.com/reference/javax/crypto/SecretKeyFactory) 和 [Cipher](https://developer.android.com/reference/javax/crypto/Cipher) 文档。API 26 与目标 API 36 的实际跨机互读仍待验证。
+
+### V270-2 导出与检查
+
+ui/DataViewModel.kt、ui/SettingsScreen.kt、ui/BackupFlow.kt、ui/BackupDialogs.kt。新建完整备份先校验内层内容并加密，再启动文件选择器。只保留密文等待结果。取消不显示成功，若进程重建丢失密文则重新输入并按当时数据生成。写入后对文件逐字节回读，区分已校验、无法回读、不一致、只读、权限不足和空间不足。口令框不使用可保存状态，切后台清空输入并取消敏感计算。已解锁的导入预览切后台作废。
+
+旧明文 .qh 和新 .qhe 以文件头识别。导入预览和仅检查共享解析。检查只返回格式、保护状态、有效和回收站数量、目标有无及容量判断，不调用原数据读取回调，不提供合并、覆盖按钮，也不承诺实际存储空间足够。BackupFlowTest 7 项。含目标、标签及回收站的样本首次误将旧样本已删除行当成有效行，修正合成数据后按 1 条有效、1 条回收站重新验证通过。未更改旧样本文件。
+
+### V270-3 数据与隐私
+
+ui/AccountScreen.kt、ui/Root.kt、ui/PrivacyScreen.kt 增加「我的 → 数据与隐私」。PrivacyCopyTest 1 项检查本机数据、CSV 与分享、加密文件、快照和系统备份说明。解析合并后的 AndroidManifest.xml，allowBackup 仍为 true，无 INTERNET 权限。FileProvider 未导出，允许临时 URI 授权，res/xml/file_paths.xml 仅含 cache-path exports/。核对 ViewModels.kt 的 CSV 分享使用单文件只读授权。未修改系统备份、权限与迁移范围。
+
+### 复测与待验
+
+首次定向编译因缺少 ProtectedArchive、备份流程和隐私映射而预期失败。下列两条命令最终退出码均为 0。
+
+```sh
+./gradlew --offline :app:testDebugUnitTest --tests com.miweight.data.ProtectedArchiveTest --tests com.miweight.ui.BackupFlowTest --tests com.miweight.ui.PrivacyCopyTest
+./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+- 定向 14 项。全量 JUnit XML 292 项，0 失败、0 错误、0 跳过。Lint 0 错误、10 条原有警告。aapt 确认 app/build/outputs/apk/debug/app-debug.apk 的包名 com.miweight，2.7.0 / 11。git diff --check 通过。
+- G01、G02、G05、G06、G10、G11、G12 沿用既有逻辑测试和静态核对。Room 4、QINGHENG/1～3、恢复日志和 CSV 契约不变。已检查本机 Docker MySQL 正在运行，不能代验 Room，未执行数据库测试或操作手机数据。蓝牙、通知、桌面组件、实际写库与恢复中断均未做真机验证。成员尚未引入。
+- G03、G04、G07、G08 具备纯逻辑与静态证据。仍需真机检查选择器取消、切后台、进程重建、口令输入法、旋转与大字、只读和磁盘不足、SAF 回读、旧文件与加密文件的只读检查和导入确认。用合成数据操作，避免覆盖真实记录。
+- G09 arm64、JDK 21，既有历史筛选 0、1、500、50000 条 5 轮中位数约 0.002、0.006、0.57、16.15 ms。加密导出和解密会在内存中处理整个文件，低内存手机上的峰值内存与口令派生耗时待测。
+- 尚未提交、推送或安装。下版接续点为 2.8.0 家庭成员与称重归属。

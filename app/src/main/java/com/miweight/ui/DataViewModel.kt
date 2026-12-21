@@ -16,6 +16,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
+internal sealed interface PasswordRequest {
+    data class Create(val destination: Uri? = null) : PasswordRequest
+    data class Unlock(val uri: Uri, val mode: BackupMode) : PasswordRequest
+}
+
 class DataViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val repo = (app as MiWeightApplication).repository
@@ -35,11 +40,22 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { snapshots = withContext(Dispatchers.IO) { repo.snapshots.list() } }
     }
 
-    private fun perform(action: suspend () -> String?) {
-        if (busy) return
+    private val pending = PendingBackup()
+    private var sensitiveJob: Job? = null
+    internal var request by mutableStateOf<PasswordRequest?>(null)
+        private set
+    internal var checked by mutableStateOf<BackupResult.Checked?>(null)
+        private set
+    internal var encrypted by mutableStateOf(false)
+        private set
+    internal var launchPicker by mutableStateOf(false)
+        private set
+
+    private fun perform(action: suspend () -> String?): Job? {
+        if (busy) return null
         busy = true
         message = null
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 message = action()
             } catch (cancelled: CancellationException) {
@@ -57,56 +73,176 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun backup(uri: Uri) = perform {
-        withContext(Dispatchers.IO) {
-            val current = repo.archive()
-            val data = current.copy(format = ArchiveCodec.portableVersion(current))
-            val bytes = java.io.ByteArrayOutputStream().also { ArchiveCodec.write(data, it) }.toByteArray()
-            check(ArchiveCodec.read(bytes.inputStream()) == data)
-            checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
-            checkNotNull(resolver.openInputStream(uri)).use { check(ArchiveCodec.read(it) == data) }
-            "${data.format} 备份已保存并校验，共 ${data.rows.size} 条（含回收站）"
+    internal fun beginBackup() {
+        if (busy) return
+        message = null
+        request = PasswordRequest.Create()
+    }
+
+    internal fun beginPicker() {
+        message = null
+        launchPicker = false
+    }
+
+    internal fun pickerFailed() {
+        pending.take(false)
+        message = "无法打开文件选择器，请重试"
+    }
+
+    internal fun destination(uri: Uri?) {
+        val file = pending.take(uri != null)
+        if (uri == null) {
+            message = null
+        } else if (file == null) {
+            // The process may have been reclaimed while the picker was visible.
+            request = PasswordRequest.Create(uri)
+            message = "请重新输入并确认口令，将使用当前记录创建备份"
+        } else {
+            perform { writeFile(uri, file) }
         }
     }
 
-    fun load(uri: Uri, csv: Boolean) = perform {
-        preview = withContext(Dispatchers.IO) {
-            val original = repo.archive()
-            checkNotNull(resolver.openInputStream(uri)).use { input ->
-                if (csv) {
+    private suspend fun writeFile(uri: Uri, file: ByteArray) = withContext(Dispatchers.IO) {
+        writeVerified(file, { resolver.openOutputStream(uri, "wt") }, { resolver.openInputStream(uri) })
+    }
+
+    internal fun clearSensitive() {
+        sensitiveJob?.cancel()
+        sensitiveJob = null
+        if (encrypted) dismiss()
+    }
+
+    internal fun cancelPassword() {
+        clearSensitive()
+        request = null
+        message = null
+    }
+
+    internal fun answer(password: CharArray) {
+        val prompt = request
+        if (busy || prompt == null) {
+            password.fill('\u0000')
+            return
+        }
+        sensitiveJob = perform {
+            try {
+                when (prompt) {
+                    is PasswordRequest.Create -> {
+                        val file = withContext(Dispatchers.IO) {
+                            val current = repo.archive()
+                            val data = current.copy(format = ArchiveCodec.portableVersion(current))
+                            ensureActive()
+                            ProtectedArchive.seal(data, password)
+                        }
+                        request = null
+                        sensitiveJob = null
+                        if (prompt.destination != null) writeFile(prompt.destination, file)
+                        else {
+                            pending.prepare(file)
+                            launchPicker = true
+                            null
+                        }
+                    }
+                    is PasswordRequest.Unlock -> {
+                        val result = withContext(Dispatchers.IO) {
+                            val file = checkNotNull(resolver.openInputStream(prompt.uri)).use(::readBackupBytes)
+                            ensureActive()
+                            inspectBackup(file, password, prompt.mode, repo::archive)
+                        }
+                        request = null
+                        showResult(result)
+                        null
+                    }
+                }
+            } finally {
+                password.fill('\u0000')
+            }
+        }
+    }
+
+    private fun showResult(result: BackupResult) {
+        when (result) {
+            is BackupResult.Checked -> checked = result
+            is BackupResult.Preview -> {
+                encrypted = result.encrypted
+                preview = result.plan
+            }
+        }
+    }
+
+    internal fun openBackup(uri: Uri?, mode: BackupMode) {
+        if (uri == null) return
+        perform {
+            val result = withContext(Dispatchers.IO) {
+                checkNotNull(resolver.openInputStream(uri)).buffered().use { input ->
+                    input.mark(4)
+                    val header = ByteArray(4)
+                    try {
+                        java.io.DataInputStream(input).readFully(header)
+                    } catch (_: java.io.EOFException) {
+                        throw IllegalArgumentException(BAD_BACKUP)
+                    }
+                    if (isProtectedBackup(header)) return@use null
+                    input.reset()
+                    inspectBackup(readBackupBytes(input), null, mode, repo::archive)
+                }
+            }
+            if (result == null) request = PasswordRequest.Unlock(uri, mode) else showResult(result)
+            null
+        }
+    }
+
+    fun loadCsv(uri: Uri) {
+        perform {
+            encrypted = false
+            preview = withContext(Dispatchers.IO) {
+                val original = repo.archive()
+                checkNotNull(resolver.openInputStream(uri)).use { input ->
                     val text = input.limited().bufferedReader(Charsets.UTF_8).readText()
                     require('\uFFFD' !in text) { "请使用 UTF-8 编码的 CSV" }
                     parseCsv(text, original, Instant.now(), ZoneId.systemDefault())
-                } else {
-                    val data = ArchiveCodec.read(input)
-                    planImport(original, data.rows, data)
                 }
             }
+            null
         }
-        null
     }
 
-    fun loadSnapshot(file: File) = perform {
-        preview = withContext(Dispatchers.IO) {
-            require(file in repo.snapshots.list()) { "快照已更新，请重新选择" }
-            val data = ArchiveCodec.readLocal(file)
-            planImport(repo.archive(), data.rows, data)
+    fun loadSnapshot(file: File) {
+        perform {
+            encrypted = false
+            preview = withContext(Dispatchers.IO) {
+                require(file in repo.snapshots.list()) { "快照已更新，请重新选择" }
+                val data = ArchiveCodec.readLocal(file)
+                planImport(repo.archive(), data.rows, data)
+            }
+            null
         }
-        null
     }
 
-    fun dismiss() { preview = null }
-
-    fun apply(replace: Boolean) = perform {
-        val plan = checkNotNull(preview)
-        if (!replace && plan.additions.isEmpty()) {
-            preview = null
-            return@perform "没有可合并的新记录，未写入"
-        }
-        repo.applyImport(plan, replace)
+    fun dismiss() {
+        checked = null
         preview = null
-        if (replace) "完整恢复成功，含回收站共 ${plan.backup!!.rows.size} 条"
-        else "已新增 ${plan.additions.size} 条，原有记录和个人资料保留"
+        encrypted = false
+    }
+
+    override fun onCleared() {
+        pending.take(false)
+        clearSensitive()
+        super.onCleared()
+    }
+
+    fun apply(replace: Boolean) {
+        perform {
+            val plan = checkNotNull(preview)
+            if (!replace && plan.additions.isEmpty()) {
+                preview = null
+                return@perform "没有可合并的新记录，未写入"
+            }
+            repo.applyImport(plan, replace)
+            dismiss()
+            if (replace) "完整恢复成功，含回收站共 ${plan.backup!!.rows.size} 条"
+            else "已新增 ${plan.additions.size} 条，原有记录和个人资料保留"
+        }
     }
 
     fun restore(row: MeasurementEntity) = perform {

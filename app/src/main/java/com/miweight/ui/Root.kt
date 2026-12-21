@@ -60,6 +60,7 @@ private object Routes {
     const val MANUAL = "manual"
     const val DETAIL = "detail/{id}"
     const val PROFILE = "profile"
+    const val PRIVACY = "privacy"
     const val SETTINGS = "settings"
     const val GOAL = "goal"
     const val REPORT = "report/{$REPORT_ARG_PERIOD}/{$REPORT_ARG_START}"
@@ -143,6 +144,7 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
                     vm = weighVm,
                     todayRequested = todayRequested,
                     onOpened = onOpened,
+                    onPrivacy = { nav.navigate(Routes.PRIVACY) { launchSingleTop = true } },
                     onReminders = { nav.navigate(Routes.REMINDERS) { launchSingleTop = true } },
                     onDevices = { nav.navigate(Routes.DEVICES) { launchSingleTop = true } },
                     onManual = { nav.navigate(Routes.MANUAL) },
@@ -207,6 +209,7 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
                     onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                 )
             }
+            composable(Routes.PRIVACY) { PrivacyScreen { nav.popBackStack() } }
             composable(Routes.SETTINGS) {
                 SettingsScreen(onBack = { nav.popBackStack() })
             }
@@ -238,6 +241,7 @@ private fun Journal(
     vm: MeasureViewModel,
     todayRequested: Boolean,
     onOpened: () -> Unit,
+    onPrivacy: () -> Unit,
     onReminders: () -> Unit,
     onDevices: () -> Unit,
     onManual: () -> Unit,
@@ -282,7 +286,7 @@ private fun Journal(
                         onOpenRecord,
                         onOpenReport,
                     )
-                    Tab.Account -> AccountScreen(vm, history, now, onReminders, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
+                    Tab.Account -> AccountScreen(vm, history, now, onPrivacy, onReminders, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }
         }

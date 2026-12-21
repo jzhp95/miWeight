@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +20,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.miweight.data.ImportPlan
 import com.miweight.data.REPLACE_CONFIRM
 import com.miweight.data.goalTransferNote
@@ -35,14 +39,49 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
     var compare by rememberSaveable { mutableStateOf(false) }
     var candidate by remember { mutableStateOf<MeasurementEntity?>(null) }
     var purge by remember { mutableStateOf<MeasurementEntity?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
-        it?.let(vm::backup)
-    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), vm::destination)
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.load(it, false) }
+        vm.openBackup(uri, BackupMode.Import)
+    }
+    val inspect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.openBackup(uri, BackupMode.CheckOnly)
     }
     val csv = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.load(it, true) }
+        uri?.let(vm::loadCsv)
+    }
+    val owner = LocalLifecycleOwner.current
+    var fieldGeneration by remember { mutableIntStateOf(0) }
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                fieldGeneration++
+                vm.clearSensitive()
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            vm.clearSensitive()
+        }
+    }
+    LaunchedEffect(vm.launchPicker) {
+        if (vm.launchPicker) {
+            vm.beginPicker()
+            try {
+                save.launch("轻衡-${LocalDate.now()}.qhe")
+            } catch (_: RuntimeException) {
+                vm.pickerFailed()
+            }
+        }
+    }
+    fun choose(mode: BackupMode) {
+        if (vm.busy) return
+        vm.beginPicker()
+        try {
+            (if (mode == BackupMode.Import) open else inspect).launch(arrayOf("*/*"))
+        } catch (_: RuntimeException) {
+            vm.pickerFailed()
+        }
     }
     fun back() {
         if (!vm.busy) {
@@ -90,13 +129,10 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                 }
             } else {
                 item {
-                    MenuLine(Icons.Outlined.SaveAlt, "创建完整备份", ".qh") {
-                        if (!vm.busy) save.launch("轻衡-${LocalDate.now()}.qh")
-                    }
-                    MenuLine(Icons.Outlined.Restore, "从备份恢复", "先预览") {
-                        if (!vm.busy) open.launch(arrayOf("*/*"))
-                    }
-                    Hint("备份包含身体资料、全部记录、备注、标签、体重目标和回收站，文件未加密，请妥善保管。")
+                    MenuLine(Icons.Outlined.SaveAlt, "创建完整备份", ".qhe", vm::beginBackup)
+                    MenuLine(Icons.Outlined.Restore, "从备份恢复", "先预览") { choose(BackupMode.Import) }
+                    MenuLine(Icons.AutoMirrored.Outlined.FactCheck, "仅检查备份", "只读") { choose(BackupMode.CheckOnly) }
+                    Hint("新备份用口令保护，包含身体资料、全部记录、备注、标签、体重目标和回收站。旧 .qh 文件未加密，仍可打开。")
                     MenuLine(Icons.Outlined.UploadFile, "导入 CSV", "合并") {
                         if (!vm.busy) csv.launch(arrayOf("*/*"))
                     }
@@ -108,7 +144,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                         if (!vm.busy) showBin = true
                     }
                     Text("自动快照", Modifier.padding(top = 24.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Hint("数据库升级、批量导入、恢复和资料更新前保存，最多保留 5 份。仅存于本机，卸载会清除。")
+                    Hint("数据库升级、批量导入、恢复和资料更新前保存，最多保留 5 份。本机私有快照未加密，不受导出口令保护，卸载会清除。")
                 }
                 items(vm.snapshots, key = { it.name }) { file ->
                     MenuLine(Icons.Outlined.History, file.nameWithoutExtension.substringAfter('-'),
@@ -117,7 +153,9 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
             }
         }
     }
-    vm.preview?.let { ImportDialog(it, vm.busy, vm::dismiss, vm::apply) }
+    vm.request?.let { prompt -> key(prompt, fieldGeneration) { PasswordDialog(prompt, vm) } }
+    vm.checked?.let { CheckDialog(it, vm::dismiss) }
+    vm.preview?.let { ImportDialog(it, vm.encrypted, vm.busy, vm::dismiss, vm::apply) }
     candidate?.let { row ->
         AlertDialog(
             onDismissRequest = { candidate = null },
@@ -144,7 +182,7 @@ private fun Hint(text: String) {
 }
 
 @Composable
-private fun ImportDialog(plan: ImportPlan, busy: Boolean, dismiss: () -> Unit, apply: (Boolean) -> Unit) {
+private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, dismiss: () -> Unit, apply: (Boolean) -> Unit) {
     var overwrite by remember { mutableStateOf(false) }
     val backup = plan.backup
     val active = backup?.rows?.count { it.deletedAt == null } ?: plan.additions.count { it.deletedAt == null }
@@ -170,7 +208,8 @@ private fun ImportDialog(plan: ImportPlan, busy: Boolean, dismiss: () -> Unit, a
             } else {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     item {
-                        Text(if (backup != null) "文件 ${backup.format}" else "CSV")
+                        Text(if (backup == null) "CSV · 未加密" else
+                            "${backup.format} · " + if (encrypted) "QHE1 已加密" else "未加密")
                         Text("有效 $active · 回收站 $trash")
                         Text("将新增 ${plan.additions.size} · 跳过 $skipped（重复 ${plan.duplicates} · 冲突 ${plan.conflicts.size} · 异常 ${plan.errors.size}）")
                         profileDelta(plan.original.profile, backup?.profile)?.let { Hint(it) }
