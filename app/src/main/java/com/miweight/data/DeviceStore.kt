@@ -12,6 +12,10 @@ internal class DeviceStore(context: Context) {
         context.noBackupFilesDir.resolve("scale.preferences_pb")
     }
 
+    private val selected = androidx.datastore.preferences.core.longPreferencesKey("current_member")
+    suspend fun selectedMember(): Long = store.data.first()[selected] ?: OWNER
+    suspend fun selectMember(id: Long) { store.edit { it[selected] = id } }
+
     suspend fun read(): String? = store.data.first()[key]
 
     suspend fun save(address: String?) {

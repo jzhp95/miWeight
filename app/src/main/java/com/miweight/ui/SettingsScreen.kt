@@ -23,9 +23,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.miweight.data.FAMILY_VERSION
 import com.miweight.data.ImportPlan
 import com.miweight.data.REPLACE_CONFIRM
 import com.miweight.data.goalTransferNote
+import com.miweight.data.profile
 import com.miweight.data.label
 import com.miweight.data.originLabel
 import com.miweight.data.MeasurementEntity
@@ -34,6 +36,9 @@ import java.time.LocalDate
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
+    val members by vm.members.collectAsState(initial = emptyList())
+    var target by rememberSaveable { mutableLongStateOf(vm.currentId) }
+    var chooseTarget by remember { mutableStateOf<((Long) -> Unit)?>(null) }
     val trash by vm.trash.collectAsState()
     var showBin by rememberSaveable { mutableStateOf(false) }
     var compare by rememberSaveable { mutableStateOf(false) }
@@ -41,13 +46,13 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
     var purge by remember { mutableStateOf<MeasurementEntity?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), vm::destination)
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        vm.openBackup(uri, BackupMode.Import)
+        vm.openBackup(uri, BackupMode.Import, target)
     }
     val inspect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.openBackup(uri, BackupMode.CheckOnly)
     }
     val csv = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(vm::loadCsv)
+        uri?.let { vm.loadCsv(it, target) }
     }
     val owner = LocalLifecycleOwner.current
     var fieldGeneration by remember { mutableIntStateOf(0) }
@@ -129,12 +134,12 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                 }
             } else {
                 item {
-                    MenuLine(Icons.Outlined.SaveAlt, "创建完整备份", ".qhe", vm::beginBackup)
-                    MenuLine(Icons.Outlined.Restore, "从备份恢复", "先预览") { choose(BackupMode.Import) }
+                    MenuLine(Icons.Outlined.SaveAlt, "全部成员备份", ".qhe", vm::beginBackup)
+                    MenuLine(Icons.Outlined.Restore, "从备份恢复", "先预览") { if (!vm.busy) chooseTarget = { choose(BackupMode.Import) } }
                     MenuLine(Icons.AutoMirrored.Outlined.FactCheck, "仅检查备份", "只读") { choose(BackupMode.CheckOnly) }
-                    Hint("新备份用口令保护，包含身体资料、全部记录、备注、标签、体重目标和回收站。旧 .qh 文件未加密，仍可打开。")
+                    Hint("新备份用口令保护，包含全部成员（含归档）、待确认记录、身体资料、全部记录、备注、标签、体重目标和回收站。旧 .qh 文件未加密，仍可打开。")
                     MenuLine(Icons.Outlined.UploadFile, "导入 CSV", "合并") {
-                        if (!vm.busy) csv.launch(arrayOf("*/*"))
+                        if (!vm.busy) chooseTarget = { csv.launch(arrayOf("*/*")) }
                     }
                     Hint("使用 UTF-8，表头需含「测量时间」「体重kg」。时间例如 2026-12-18 08:17。支持体脂率、肌肉量、水分率、备注和标签。多个标签用 | 分隔。")
                     MenuLine(Icons.Outlined.ContentCopy, "检查重复记录", "逐条核对") {
@@ -148,10 +153,25 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                 }
                 items(vm.snapshots, key = { it.name }) { file ->
                     MenuLine(Icons.Outlined.History, file.nameWithoutExtension.substringAfter('-'),
-                        file.lastModified().asDateTime()) { if (!vm.busy) vm.loadSnapshot(file) }
+                        file.lastModified().asDateTime()) { if (!vm.busy) chooseTarget = { vm.loadSnapshot(file, it) } }
                 }
             }
         }
+    }
+    chooseTarget?.let { proceed ->
+        AlertDialog(onDismissRequest = { chooseTarget = null }, title = { Text("选择合并到的成员") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    item { Hint("仅用于 CSV 和旧版单人备份合并。家庭备份只能完整替换，所选成员不影响完整恢复。") }
+                    items(members.filter { it.archivedAt == null }, key = { it.id }) { member ->
+                        TextButton({
+                            target = member.id
+                            chooseTarget = null
+                            proceed(member.id)
+                        }) { Text(member.displayName) }
+                    }
+                }
+            }, confirmButton = { TextButton({ chooseTarget = null }) { Text("取消") } })
     }
     vm.request?.let { prompt -> key(prompt, fieldGeneration) { PasswordDialog(prompt, vm) } }
     vm.checked?.let { CheckDialog(it, vm::dismiss) }
@@ -185,6 +205,13 @@ private fun Hint(text: String) {
 private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, dismiss: () -> Unit, apply: (Boolean) -> Unit) {
     var overwrite by remember { mutableStateOf(false) }
     val backup = plan.backup
+    val family = backup?.format == FAMILY_VERSION
+    val target = plan.original.members.firstOrNull { it.member.id == plan.target }?.member
+    val scope = if (family) {
+        "全部成员 ${backup.members.size} 人（归档 ${backup.members.count { it.member.archivedAt != null }} 人），" +
+            "待确认 ${backup.rows.count { it.memberId == null }} 条，目标 ${backup.members.count { it.goal != null }} 个。仅支持完整替换。"
+    } else "完整恢复会替换为单一主人，移除其他成员。"
+
     val active = backup?.rows?.count { it.deletedAt == null } ?: plan.additions.count { it.deletedAt == null }
     val trash = backup?.rows?.count { it.deletedAt != null } ?: 0
     val skipped = plan.duplicates + plan.conflicts.size + plan.errors.size
@@ -200,10 +227,11 @@ private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, di
                         "覆盖范围包括身体资料、全部记录、备注、标签、回收站和体重目标。文件 ${backup.format}，有效 $active 条，回收站 $trash 条。将清除本机 ${plan.original.rows.size} 条。",
                         fontSize = 14.sp,
                     )
-                    if (backup.format != com.miweight.data.ARCHIVE_VERSION) {
+                    Hint(scope + "完整恢复会清除旧提醒并返回主人。")
+                    if (!family && backup.format != com.miweight.data.ARCHIVE_VERSION) {
                         Hint("旧版备份不含标签，完整恢复将清除本机标签。接近容量上限时会沿用可无损保存的旧格式，添加标签前可能需要清理空间。")
                     }
-                    Hint(goalTransferNote(replace = true, incoming = backup.goal))
+                    if (!family) Hint(goalTransferNote(replace = true, incoming = backup.goal))
                 }
             } else {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
@@ -211,13 +239,17 @@ private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, di
                         Text(if (backup == null) "CSV · 未加密" else
                             "${backup.format} · " + if (encrypted) "QHE1 已加密" else "未加密")
                         Text("有效 $active · 回收站 $trash")
-                        Text("将新增 ${plan.additions.size} · 跳过 $skipped（重复 ${plan.duplicates} · 冲突 ${plan.conflicts.size} · 异常 ${plan.errors.size}）")
-                        profileDelta(plan.original.profile, backup?.profile)?.let { Hint(it) }
-                        Hint(goalTransferNote(replace = false, incoming = backup?.goal))
-                        if (plan.ignoredColumns.isNotEmpty()) {
-                            Hint("未参与比对的列：${plan.ignoredColumns.joinToString("、")}")
+                        if (backup != null) Hint(scope)
+                        if (!family) {
+                            Text("合并到 ${target?.displayName}")
+                            Text("将新增 ${plan.additions.size} · 跳过 $skipped（重复 ${plan.duplicates} · 冲突 ${plan.conflicts.size} · 异常 ${plan.errors.size}）")
+                            profileDelta(target?.profile ?: plan.original.profile, backup?.profile)?.let { Hint(it) }
+                            Hint(goalTransferNote(replace = false, incoming = backup?.goal))
+                            if (plan.ignoredColumns.isNotEmpty()) {
+                                Hint("未参与比对的列：${plan.ignoredColumns.joinToString("、")}")
+                            }
+                            Hint("合并只新增记录，保留本机资料，跳过重复、冲突和异常行。")
                         }
-                        Hint("合并只新增记录，保留本机资料，跳过重复、冲突和异常行。")
                         if (backup != null) {
                             TextButton(onClick = { overwrite = true }, enabled = !busy) {
                                 Text("完整恢复并覆盖本机数据…", color = MiPalette.Obese)
@@ -234,7 +266,7 @@ private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, di
             }
         },
         confirmButton = {
-            TextButton(
+            if (!family || overwrite) TextButton(
                 enabled = !busy && (overwrite || plan.additions.isNotEmpty()),
                 onClick = { apply(overwrite) },
             ) {

@@ -17,7 +17,7 @@ internal class Snapshots(
         archive: Archive,
         reason: String,
         legacy: Boolean = false,
-        version: String = if (legacy) ARCHIVE_VERSION_V1 else ARCHIVE_VERSION,
+        version: String = if (legacy) ARCHIVE_VERSION_V1 else archive.format,
     ) {
         require(!legacy || version == ARCHIVE_VERSION_V1)
         dir.mkdirs()

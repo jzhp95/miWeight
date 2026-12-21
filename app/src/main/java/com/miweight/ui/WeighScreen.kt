@@ -51,6 +51,7 @@ import kotlin.math.sin
 @Composable
 fun WeighScreen(
     onClose: () -> Unit,
+    onAssignments: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenRecord: (Long) -> Unit,
     vm: MeasureViewModel = viewModel(),
@@ -108,6 +109,7 @@ fun WeighScreen(
             Text(
                 when {
                     current.saveError != null -> current.saveError
+                    done && current.pendingAssignment -> "已保存到待确认，请选择家庭成员"
                     done && current.duplicate -> "与上次相同，未重复记录"
                     done && current.invalidImpedance -> "已记录体重，阻抗异常，请赤脚重新测量"
                     done && current.impedance == null -> "已记录体重，未收到阻抗，请赤脚站稳至测量完成"
@@ -127,7 +129,7 @@ fun WeighScreen(
                         current.metrics?.let { ResultLines(it) }
                     }
                 }
-                if (current.saveError == null && !profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
+                if (!current.pendingAssignment && current.saveError == null && !profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
                     Text("完善资料后计算体脂", Modifier.clickable(onClick = onOpenProfile).padding(14.dp),
                         color = MiPalette.Mint)
                 }
@@ -135,6 +137,9 @@ fun WeighScreen(
         }
         if (done) {
             Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (current.pendingAssignment) {
+                    Text("选择成员", Modifier.clickable { vm.dismissWeigh(); onAssignments() }.padding(14.dp), color = Color.White)
+                }
                 current.savedId?.let { id ->
                     Text("身体报告", Modifier.clickable { onOpenRecord(id) }.padding(14.dp), color = Color.White)
                 }

@@ -36,9 +36,9 @@ class MiWeightApplication : Application() {
     private val widgetUpdates = Channel<Unit>(Channel.CONFLATED)
     internal fun updateWidget() { widgetUpdates.trySend(Unit) }
 
-    internal suspend fun hasReading(window: TodayWindow): Boolean? = try {
+    internal suspend fun hasReading(window: TodayWindow, member: Long? = null): Boolean? = try {
         withTimeoutOrNull(4_000) {
-            if (startup.first { it !is StartupPhase.Checking } == StartupPhase.Ready) repository.hasReading(window)
+            if (startup.first { it !is StartupPhase.Checking } == StartupPhase.Ready) repository.hasReading(window, member)
             else null
         }
     } catch (cancel: CancellationException) {
@@ -130,10 +130,10 @@ class MiWeightApplication : Application() {
     }
 
     private fun openDatabase(): AppDatabase =
-        database ?: AppDatabase.create(this, profileStore, snapshots).also { database = it }
+        database ?: AppDatabase.create(this, profileStore, snapshots, journal).also { database = it }
 
     private fun ensureRepository() {
         if (::repository.isInitialized) return
-        repository = ScaleRepository(this, openDatabase(), profileStore, snapshots, journal)
+        repository = ScaleRepository(this, openDatabase(), snapshots, journal)
     }
 }

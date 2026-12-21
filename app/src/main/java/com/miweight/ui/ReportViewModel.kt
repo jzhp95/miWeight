@@ -53,7 +53,7 @@ internal suspend fun collectReports(
 }
 
 class ReportViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
-    private val repository = (app as MiWeightApplication).repository
+    private val history = (app as MiWeightApplication).repository.history
     private var historyJob: Job? = null
     private val requests = MutableStateFlow(ReportRequest(null, ZoneId.systemDefault()))
     internal var window by mutableStateOf<ReportWindow?>(null)
@@ -131,7 +131,7 @@ class ReportViewModel(app: Application, private val saved: SavedStateHandle) : A
         refreshWindow()
         historyJob = viewModelScope.launch {
             try {
-                collectReports(repository.history, requests, { rows, range, zone ->
+                collectReports(history, requests, { rows, range, zone ->
                     aggregateReports(rows, range, null, Instant.now(), zone)
                 }) { result ->
                     bundle = result

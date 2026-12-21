@@ -10,6 +10,8 @@ internal sealed interface BackupResult {
     data class Checked(
         val format: String, val encrypted: Boolean, val active: Int, val trash: Int,
         val hasGoal: Boolean, val restorable: Boolean,
+        val memberCount: Int = 1, val archived: Int = 0, val pending: Int = 0,
+        val goalCount: Int = if (hasGoal) 1 else 0,
     ) : BackupResult
 
     data class Preview(val plan: ImportPlan, val encrypted: Boolean) : BackupResult
@@ -22,7 +24,7 @@ internal fun isProtectedBackup(file: ByteArray): Boolean = when {
 }
 
 internal suspend fun inspectBackup(
-    file: ByteArray, password: CharArray?, mode: BackupMode, original: suspend () -> Archive,
+    file: ByteArray, password: CharArray?, mode: BackupMode, target: Long = OWNER, original: suspend () -> Archive,
 ): BackupResult {
     val archive = try {
         require(file.size <= PROTECTED_LIMIT) { "备份文件超过 34 MiB" }
@@ -35,11 +37,14 @@ internal suspend fun inspectBackup(
         password?.fill('\u0000')
     }
     if (mode == BackupMode.Import) {
-        return BackupResult.Preview(planImport(original(), archive.rows, archive), password != null)
+        return BackupResult.Preview(planImport(original(), archive.rows, archive, target = target), password != null)
     }
     val trash = archive.rows.count { it.deletedAt != null }
     val canReplace = capacityDecision(0, 0, ArchiveCodec.encodedSize(archive), true, archive.rows.size).write
-    return BackupResult.Checked(archive.format, password != null, archive.rows.size - trash, trash, archive.goal != null, canReplace)
+    val family = archive.asFamily().members
+    return BackupResult.Checked(archive.format, password != null, archive.rows.size - trash, trash,
+        family.any { it.goal != null }, canReplace, family.size, family.count { it.member.archivedAt != null },
+        archive.rows.count { it.memberId == null }, family.count { it.goal != null })
 }
 
 // The system picker only ever holds a destination request. Keep ciphertext, never a password.

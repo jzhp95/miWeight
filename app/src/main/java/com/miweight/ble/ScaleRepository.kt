@@ -18,38 +18,10 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import com.miweight.data.ManualMeasurement
-import com.miweight.data.RecordTags
-import com.miweight.data.applyingEdit
 import androidx.room.withTransaction
-import com.miweight.data.DeviceStore
-import com.miweight.data.AppDatabase
-import com.miweight.data.Snapshots
-import com.miweight.data.Archive
-import com.miweight.data.ArchiveCodec
-import com.miweight.data.ConfirmedReading
-import com.miweight.data.Goal
-import com.miweight.data.checkArchiveSchedule
-import com.miweight.data.goalAfterImport
-import com.miweight.data.resolveGoalWrite
-import com.miweight.data.finishGoal
-import com.miweight.data.ArchiveCapacity
-import com.miweight.data.ArchiveFull
-import com.miweight.data.ArchiveUsage
-import com.miweight.data.validateForSave
-import com.miweight.data.CsvScope
-import com.miweight.data.ImportPlan
-import com.miweight.data.RestoreCoordinator
-import com.miweight.data.StaleOperation
-import com.miweight.data.StorageGate
-import com.miweight.data.RestoreJournal
-import com.miweight.data.capacityDecision
-import com.miweight.data.verifiedExport
+import com.miweight.data.*
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.NonCancellable
-import com.miweight.data.MeasurementEntity
-import com.miweight.data.MeasurementMapper
-import com.miweight.data.ProfileStore
-import com.miweight.data.UserProfile
 import com.miweight.protocol.BodyComposition
 import com.miweight.protocol.BodyMetrics
 import com.miweight.protocol.ScaleFrame
@@ -68,13 +40,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,12 +96,12 @@ data class WeighSession(
     val token: Int,
     val saveError: String? = null,
     val invalidImpedance: Boolean = false,
+    val pendingAssignment: Boolean = false,
 )
 
 class ScaleRepository internal constructor(
     private val app: Context,
     private val db: AppDatabase,
-    private val profileStore: ProfileStore,
     internal val snapshots: Snapshots,
     private val journal: RestoreJournal,
 ) {
@@ -169,9 +139,20 @@ class ScaleRepository internal constructor(
     val deviceInfo: StateFlow<DeviceInfo?> = _info
     val logs: StateFlow<List<String>> = _logs
     val saved: SharedFlow<SavedMeasurement> = _saved.asSharedFlow()
-    val history: Flow<List<MeasurementEntity>> = dao.observeAll()
-    val recent: Flow<List<MeasurementEntity>> = dao.observeRecent()
-    val goals: Flow<Goal?> = goalsDao.observe()
+    private val memberDao = db.memberDao()
+    private val selected = MutableStateFlow(MemberScope(OWNER, 0))
+    internal val selection: StateFlow<MemberScope> = selected
+    internal val members = memberDao.observe()
+    internal val pending = dao.pending()
+    internal val pendingCount = dao.pendingCount()
+
+    val history get() = selection.scoped(emptyList(), dao::observeAll)
+    val recent get() = selection.scoped(emptyList(), dao::observeRecent)
+    val goals get() = selection.scoped(null, goalsDao::observe)
+    val profile get() = selection.scoped<UserProfile?>(null) { id -> memberDao.observeActive(id).map { it?.profile } }
+    val trash get() = selection.scoped(emptyList(), dao::observeTrash)
+    fun observePair(left: Long, right: Long) = selection.scoped(emptyList()) { dao.observePair(it, left, right) }
+    fun observe(id: Long) = selection.scoped<MeasurementEntity?>(null) { dao.observe(it, id) }
 
     private var inForeground = false
     private var armed = false
@@ -352,49 +333,152 @@ class ScaleRepository internal constructor(
         }
     }
 
-    internal suspend fun hasReading(window: com.miweight.data.TodayWindow) = metricsLock.withLock {
-        dao.hasReading(window.start, window.through)
+    internal suspend fun hasReading(window: TodayWindow, member: Long?): Boolean? = metricsLock.withLock {
+        if (member == null && memberDao.hasFamily()) return@withLock null
+        val id = member ?: OWNER
+        if (memberDao.get(id)?.let { it.archivedAt == null } != true) return@withLock null
+        dao.hasReading(id, window.start, window.through)
     }
 
-    fun observePair(left: Long, right: Long) = dao.observePair(left, right)
+    private suspend fun activeMember(id: Long) = requireNotNull(memberDao.get(id)?.takeIf { it.archivedAt == null }) {
+        "成员不可用，请重新选择"
+    }
 
-    fun observe(id: Long): Flow<MeasurementEntity?> = dao.observe(id)
+    private suspend fun profileFor(id: Long?) = if (id == null) UserProfile() else
+        requireNotNull(memberDao.get(id)).profile
 
-    val trash = dao.observeTrash()
+    private suspend fun changeSelection(id: Long) = withContext(NonCancellable) {
+        deviceStore.selectMember(id)
+        withContext(Dispatchers.Main.immediate) {
+            _live.value = null
+            _session.value = null
+            completedWeighing = null
+            broadcastEpoch++
+            selected.value = MemberScope(id, selected.value.revision + 1)
+        }
+    }
+
+    internal suspend fun switchMember(opened: MemberScope, id: Long) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
+        require(!routeBusy()) { "请等待称重或同步完成" }
+        activeMember(id)
+        changeSelection(id)
+    }
+
+    internal suspend fun saveMember(opened: MemberScope, original: MemberEntity?, raw: String) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
+        require(!routeBusy()) { "请等待称重或同步完成" }
+        val before = currentArchive()
+        val list = before.members.map { it.member }
+        val name = memberName(raw, list.filterNot { it.id == original?.id })
+        require(original == null || original in list) { "成员已变化，请重试" }
+        capacity.invalidate()
+        db.withTransaction {
+            if (original == null) memberDao.insert(MemberEntity(0, name))
+            else memberDao.update(original.copy(displayName = name))
+            ArchiveUsage(currentArchive()).checked()
+        }
+        refreshWidget()
+    }
+
+    internal suspend fun toggleArchive(opened: MemberScope, member: MemberEntity) = withContext(NonCancellable + Dispatchers.IO) {
+        metricsLock.withLock {
+            opened.checkCurrent(selected.value)
+            require(!routeBusy()) { "请等待称重或同步完成" }
+            require(memberDao.get(member.id) == member) { "成员已变化，请重试" }
+            val updated = member.archiveAt(if (member.archivedAt == null) System.currentTimeMillis() else null)
+            val before = currentArchive()
+            val after = before.copy(members = before.members.map { if (it.member == member) it.copy(member = updated) else it })
+            withContext(Dispatchers.IO) {
+                ArchiveUsage(after).checked()
+                snapshots.save(before, "成员归档前")
+            }
+            capacity.invalidate()
+            memberDao.update(updated)
+            if (member.id == opened.id) changeSelection(OWNER)
+            refreshWidget()
+        }
+        // The receiver holds its own lock while querying Room, so release the storage gate first.
+        if (member.archivedAt == null) (app as com.miweight.MiWeightApplication).reminders.cancelFor(member.id)
+    }
+
+    internal suspend fun suggestion(row: MeasurementEntity): Long? = metricsLock.withLock {
+        val now = System.currentTimeMillis()
+        val active = memberDao.all().filter { it.archivedAt == null }
+        val rows = dao.samples(now - 30L * 86400000, now)
+        withContext(Dispatchers.Default) { suggestMember(row.weightKg, active, rows, now) }
+    }
+
+    internal suspend fun assign(opened: MemberScope, row: MeasurementEntity, target: MemberEntity) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
+        require(row.memberId == null || row.memberId == opened.id) { "无法访问此记录" }
+        require(activeMember(target.id) == target) { "成员资料已变化，请重新确认" }
+        val updated = assignReading(row, row.memberId, target)
+        val before = currentArchive()
+        require(row in before.rows) { "记录已变化，请刷新" }
+        withContext(Dispatchers.IO) {
+            ArchiveUsage(before).afterEdit(row, updated)
+            snapshots.save(before, "分配前")
+        }
+        capacity.invalidate()
+        db.withTransaction {
+            require(dao.assigned(row.id, row.memberId) == row) { "记录已分配或已变化" }
+            dao.update(listOf(updated))
+        }
+        refreshWidget()
+    }
 
     private fun refreshWidget() = (app as com.miweight.MiWeightApplication).updateWidget()
 
-    suspend fun delete(id: Long) = metricsLock.withLock {
+    internal suspend fun delete(opened: MemberScope, id: Long) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
         val deletedAt = System.currentTimeMillis()
-        val row = requireNotNull(dao.byId(id)) { "记录已变化，请重新打开" }
+        val row = requireNotNull(dao.byId(opened.id, id)) { "记录已变化，请重新打开" }
         withContext(Dispatchers.IO) { capacity.measure(::currentArchive).checkTrash(row, deletedAt) }
         capacity.invalidate()
-        check(dao.trash(id, deletedAt) == 1)
+        check(dao.trash(opened.id, id, deletedAt) == 1)
         refreshWidget()
     }
 
-    suspend fun restoreRow(id: Long) = metricsLock.withLock {
+    internal suspend fun restoreRow(opened: MemberScope, id: Long) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
         capacity.invalidate()
-        check(dao.restore(id) == 1)
+        check(dao.restore(opened.id, id) == 1)
         refreshWidget()
     }
 
-    suspend fun purge(id: Long) = metricsLock.withLock {
+    internal suspend fun purge(opened: MemberScope, id: Long) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
         capacity.invalidate()
-        check(dao.purge(id) == 1)
+        check(dao.purge(opened.id, id) == 1)
     }
 
-    private suspend fun currentArchive() = Archive(profileStore.profile.first(), dao.archiveRows(), goalsDao.current())
+    private suspend fun currentArchive(): Archive {
+        val goals = goalsDao.all().associateBy { it.id }
+        val family = memberDao.all().map { FamilyMember(it, goals[it.id]) }
+        val owner = family.single { it.member.id == OWNER }
+        return Archive(owner.member.profile, dao.archiveRows(), owner.goal, FAMILY_VERSION, family)
+    }
 
     private suspend fun insertChecked(entity: MeasurementEntity): Long = withContext(Dispatchers.IO) {
         if (dao.findIdByDedupKey(entity.dedupKey) != null) return@withContext -1L
         capacity.insert(entity, ::currentArchive, dao::insert).also { if (it > 0) refreshWidget() }
     }
 
-    internal suspend fun archive() = metricsLock.withLock { currentArchive() }
+    internal suspend fun archive(opened: MemberScope) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
+        currentArchive()
+    }
 
-    internal suspend fun applyImport(plan: ImportPlan, replace: Boolean) = withContext(Dispatchers.IO) {
+    internal suspend fun applyImport(opened: MemberScope, plan: ImportPlan, replace: Boolean) = withContext(Dispatchers.IO + NonCancellable) {
         metricsLock.withLock {
+            opened.checkCurrent(selected.value)
+            require(!replace || !routeBusy()) { "请等待称重或同步完成" }
+            require(replace || plan.backup?.format != FAMILY_VERSION) { "家庭备份仅支持完整恢复" }
+            if (!replace) {
+                activeMember(plan.target)
+                require(plan.additions.all { it.memberId == plan.target }) { "记录归属不一致" }
+            }
             if (recoveryBlocked) throw IllegalArgumentException("恢复尚未完成，请先重试恢复原数据")
             val before = currentArchive()
             require(before == plan.original) { "记录或资料已变化，请重新预览" }
@@ -405,7 +489,7 @@ class ScaleRepository internal constructor(
             val gate = capacityDecision(
                 existing = before.rows.size,
                 additions = plan.additions.size,
-                encodedBytes = if (backup == null) ArchiveCodec.uncompressedSize(merged)
+                encodedBytes = if (backup == null) ArchiveCodec.encodedSize(before) + plan.additions.sumOf { ArchiveCodec.rowSize(it, true) }
                     else ArchiveCodec.encodedSize(backup),
                 replace = replace,
                 replacementRows = merged.rows.size,
@@ -423,7 +507,7 @@ class ScaleRepository internal constructor(
                 }
                 return@withLock
             }
-            val recalculate = profileStore.needsRecalculation.first()
+            val recalculate = false
             snapshots.save(before, "恢复前")
             restore.replace(before, recalculate, backup) {
                 metricsLock.block()
@@ -443,39 +527,57 @@ class ScaleRepository internal constructor(
                     }
                 }
             }
+            changeSelection(OWNER)
             refreshWidget()
         }
+        if (replace) (app as com.miweight.MiWeightApplication).reminders.cancelFor(null)
     }
 
     internal suspend fun recoverStorage() = metricsLock.recover { required ->
-        restore.recover(required)
+        val result = restore.recover(required)
+        val id = try {
+            deviceStore.selectedMember()
+        } catch (_: java.io.IOException) {
+            OWNER
+        }
+        val member = memberDao.get(id)?.takeIf { it.archivedAt == null } ?: activeMember(OWNER)
+        selected.value = MemberScope(member.id, selected.value.revision)
+        result
     }
 
     private suspend fun writeAndVerify(archive: Archive, recalculate: Boolean) {
-        archive.goal?.checkArchiveSchedule(Instant.now())
+        val family = archive.asFamily()
+        family.validateFamily()
+        val rows = if (recalculate) {
+            val profiles = family.members.associate { it.member.id to it.member.profile }
+            family.rows.map { MeasurementMapper.applyMetrics(it, profiles[it.memberId] ?: UserProfile()) }
+        } else family.rows
         capacity.invalidate()
         db.withTransaction {
             dao.clearForRestore()
-            if (archive.rows.isNotEmpty()) dao.insertAll(archive.rows)
-            val replacement = goalAfterImport(goalsDao.current(), archive.goal, replace = true)
-            if (replacement == null) goalsDao.clear() else goalsDao.upsert(replacement.copy(id = 1))
-            profileStore.writeState(archive.profile, recalculate)
+            goalsDao.clearForRestore()
+            memberDao.clearForRestore()
+            family.members.forEach { (member, goal) ->
+                memberDao.insert(member)
+                if (goal != null) goalsDao.upsert(goal)
+            }
+            if (rows.isNotEmpty()) dao.insertAll(rows)
+            val stored = currentArchive()
+            check(stored.rows == rows.sortedBy { it.id }) { "记录校验失败" }
+            check(stored.members == family.members.sortedBy { it.member.id }) { "成员资料或目标校验失败" }
         }
-        val stored = currentArchive()
-        check(stored.rows == archive.rows.sortedBy { it.id }) { "记录校验失败" }
-        check(stored.profile == archive.profile) { "资料校验失败" }
-        check(stored.goal == archive.goal?.copy(id = 1)) { "目标校验失败" }
-        check(profileStore.needsRecalculation.first() == recalculate) { "重算状态校验失败" }
     }
 
     internal suspend fun saveGoal(
+        opened: MemberScope,
         proposed: Goal,
         confirmed: ConfirmedReading?,
         baseline: Goal?,
     ) = metricsLock.withLock {
-        val existing = goalsDao.current()
+        opened.checkCurrent(selected.value)
+        val existing = goalsDao.current(opened.id)
         val now = Instant.now()
-        val latest = dao.latestOnOrBefore(now.toEpochMilli())
+        val latest = dao.latestOnOrBefore(opened.id, now.toEpochMilli())
         val resolved = resolveGoalWrite(
             existing,
             proposed,
@@ -486,33 +588,37 @@ class ScaleRepository internal constructor(
             baseline,
         )
         capacity.replaceGoal(existing, resolved, ::currentArchive) {
-            goalsDao.upsert(resolved)
+            goalsDao.upsert(resolved.copy(id = opened.id))
         }
     }
 
-    internal suspend fun endGoal(confirmed: Boolean) = metricsLock.withLock {
-        val current = goalsDao.current()
+    internal suspend fun endGoal(opened: MemberScope, confirmed: Boolean) = metricsLock.withLock {
+        opened.checkCurrent(selected.value)
+        val current = goalsDao.current(opened.id)
         val (remaining, _) = finishGoal(confirmed, current, emptyList())
         if (confirmed) {
             check(remaining == null)
             capacity.replaceGoal(current, null, ::currentArchive) {
-                goalsDao.clear()
+                goalsDao.clear(opened.id)
             }
         }
     }
 
     internal suspend fun edit(
+        opened: MemberScope,
         original: MeasurementEntity,
         entry: ManualMeasurement?,
         note: String?,
         tagsMask: Int = original.tagsMask,
     ) = metricsLock.withLock {
-            require(dao.byId(original.id) == original && original.deletedAt == null) { "记录已变化，请重新打开" }
+            opened.checkCurrent(selected.value)
+            require(dao.byId(opened.id, original.id) == original && original.deletedAt == null) { "记录已变化，请重新打开" }
             if (entry != null) {
-                val conflict = dao.findIdByDedupKey(entry.dedupKey)
+                val conflict = manualConflict(opened.id, entry)
                 require(conflict == null || conflict == original.id) { "同一时间已有相同记录，请检查回收站和历史记录" }
             }
-            val replacement = original.applyingEdit(entry, profileStore.profile.first(), note, tagsMask)
+            val replacement = original.applyingEdit(entry, profileFor(opened.id), note, tagsMask)
+                .let { if (entry == null) it else it.forMember(opened.id) }
             withContext(Dispatchers.IO) {
                 capacity.measure(::currentArchive).afterEdit(original, replacement)
             }
@@ -521,57 +627,58 @@ class ScaleRepository internal constructor(
             refreshWidget()
         }
 
-    internal suspend fun addManualMeasurement(entry: ManualMeasurement, note: String?, tagsMask: Int = 0): Long =
+    private suspend fun manualConflict(id: Long, entry: ManualMeasurement): Long? =
+        dao.findIdByDedupKey("member|$id|${entry.dedupKey}") ?:
+            if (id == OWNER) dao.findIdByDedupKey(entry.dedupKey) else null
+
+    internal suspend fun addManualMeasurement(opened: MemberScope, entry: ManualMeasurement, note: String?, tagsMask: Int = 0): Long =
         metricsLock.withLock {
-        val profile = refreshMetricsIfNeeded()
+        opened.checkCurrent(selected.value)
+        require(manualConflict(opened.id, entry) == null) { "该记录已存在，请检查历史记录或回收站" }
+        val profile = activeMember(opened.id).profile
         val entity = MeasurementMapper.toManualEntity(entry, profile, System.currentTimeMillis())
-            .copy(note = note, tagsMask = RecordTags.checked(tagsMask))
+            .copy(note = note, tagsMask = RecordTags.checked(tagsMask)).forMember(opened.id)
         val id = insertChecked(entity)
         require(id > 0) { "该记录已存在，请检查历史记录或回收站" }
         id
     }
 
-    suspend fun saveProfile(profile: UserProfile) {
+    internal suspend fun saveProfile(opened: MemberScope, profile: UserProfile) {
         profile.validateForSave()
         metricsLock.withLock {
+            opened.checkCurrent(selected.value)
+            val member = activeMember(opened.id)
+            if (member.profile == profile) return@withLock
             val before = currentArchive()
-            val updated = recalculated(before.rows, profile)
-            if (before.rows.isNotEmpty() && before.profile != profile) {
-                withContext(Dispatchers.IO) { snapshots.save(before, "资料更新前") }
+            val updatedMember = member.withProfile(profile)
+            val updated = withContext(Dispatchers.Default) {
+                val rows = before.rows.map { if (it.memberId == member.id) MeasurementMapper.applyMetrics(it, profile) else it }
+                val after = before.copy(
+                    rows = rows, profile = if (member.id == OWNER) profile else before.profile,
+                    members = before.members.map { if (it.member.id == member.id) it.copy(member = updatedMember) else it },
+                )
+                ArchiveUsage(after).checked()
+                rows.filter { it.memberId == member.id }
             }
+            withContext(Dispatchers.IO) { snapshots.save(before, "资料更新前") }
             capacity.invalidate()
-            profileStore.save(profile)
-            if (updated.isNotEmpty()) dao.update(updated)
-            profileStore.finishRecalculation()
+            db.withTransaction {
+                memberDao.update(updatedMember)
+                if (updated.isNotEmpty()) dao.update(updated)
+            }
         }
     }
 
-    private suspend fun recalculated(rows: List<MeasurementEntity>, profile: UserProfile): List<MeasurementEntity> {
-        val goal = goalsDao.current()
-        return withContext(Dispatchers.Default) {
-            val updated = rows.map { MeasurementMapper.applyMetrics(it, profile) }
-            ArchiveUsage(Archive(profile, updated, goal)).checked()
-            updated
-        }
-    }
-
-    private suspend fun refreshMetricsIfNeeded(): UserProfile {
-        val profile = profileStore.profile.first()
-        if (profileStore.needsRecalculation.first()) {
-            val updated = recalculated(dao.archiveRows(), profile)
-            capacity.invalidate()
-            if (updated.isNotEmpty()) dao.update(updated)
-            profileStore.finishRecalculation()
-        }
-        return profile
-    }
-
-    suspend fun exportCsv(
+    internal suspend fun exportCsv(
+        opened: MemberScope,
         scope: CsvScope,
         confirmed: List<MeasurementEntity>,
         select: (List<MeasurementEntity>) -> List<MeasurementEntity>,
     ): File = withContext(Dispatchers.IO) {
-        val rows = metricsLock.withLock { select(dao.allChronological().asReversed()) }
+        val rows = metricsLock.withLock {
+            opened.checkCurrent(selected.value)
+            select(dao.allChronological(opened.id).asReversed()).also { opened.checkExport(it) }
+        }
         val csv = verifiedExport(confirmed, rows, scope)
         val dir = File(app.cacheDir, "exports").apply { mkdirs() }
         val file = File.createTempFile("miweight-", ".csv", dir)
@@ -589,15 +696,6 @@ class ScaleRepository internal constructor(
         inForeground = true
         publishNearbyDevices()
         startListening()
-        scope.launch {
-            try {
-                metricsLock.withLock { refreshMetricsIfNeeded() }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                appendLog("历史指标更新失败")
-            }
-        }
     }
 
     fun onAppBackground() {
@@ -877,12 +975,14 @@ class ScaleRepository internal constructor(
     private suspend fun supplementImpedance(saved: MeasurementEntity, frame: ScaleFrame) {
         val savedProfile = try {
             metricsLock.withLock {
-                val current = dao.byId(saved.id) ?: return@withLock null
-                val profile = profileStore.profile.first()
+                // A pending reading may have just been assigned. Verify the physical frame,
+                // then recompute with the recipient while keeping its metrics off other screens.
+                val current = dao.byPhysicalIdentity(saved.id, saved.dedupKey) ?: return@withLock null
+                val profile = profileFor(current.memberId)
                 val updated = current.withLateImpedance(saved, frame, profile) ?: return@withLock null
                 if (dao.findIdByDedupKey(updated.dedupKey) != null) return@withLock null
                 updateImpedance(current, updated)
-                profile
+                if (current.memberId == selected.value.id && saved.memberId == current.memberId) profile else UserProfile()
             }
         } catch (_: ArchiveFull) {
             appendLog("备份容量不足，保留原体重记录")
@@ -906,7 +1006,8 @@ class ScaleRepository internal constructor(
     ): Outcome {
         val (profile, entity, id) = try {
             metricsLock.withLock {
-                val profile = refreshMetricsIfNeeded()
+                val recipient = if (memberDao.hasFamily()) null else OWNER
+                val profile = profileFor(recipient)
                 val entity = MeasurementMapper.toEntity(
                     frame = frame,
                     profile = profile,
@@ -915,7 +1016,7 @@ class ScaleRepository internal constructor(
                     deviceName = device.name,
                     rssi = device.rssi,
                     receivedAt = receivedAt,
-                )
+                ).copy(memberId = recipient)
                 // History and older broadcasts bypass the in-memory session. Use the
                 // scale clock only, never merge different weighings by phone time.
                 val prior = if (entity.scaleTimeValid) {
@@ -925,7 +1026,7 @@ class ScaleRepository internal constructor(
                 when {
                     prior == null -> Triple(profile, entity, insertChecked(entity))
                     frame.impedance != null && prior.impedance == null && prior.deletedAt == null -> {
-                        val updated = requireNotNull(prior.withLateImpedance(prior, frame, profile))
+                        val updated = requireNotNull(prior.withLateImpedance(prior, frame, profileFor(prior.memberId)))
                         updateImpedance(prior, updated)
                         Triple(profile, updated, prior.id)
                     }
@@ -974,7 +1075,8 @@ class ScaleRepository internal constructor(
             waitingForImpedance = false,
             impedance = frame.impedance,
             metrics = metrics,
-            savedId = id.takeIf { it > 0 },
+            savedId = id.takeIf { it > 0 && entity.memberId == selected.value.id },
+            pendingAssignment = saved && entity.memberId == null,
             invalidImpedance = frame.invalidImpedance,
             duplicate = !saved,
             token = token,

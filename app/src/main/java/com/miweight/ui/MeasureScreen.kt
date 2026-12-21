@@ -45,6 +45,8 @@ internal fun MeasureScreen(
     vm: MeasureViewModel,
     history: List<MeasurementEntity>,
     now: ZonedDateTime,
+    onMembers: () -> Unit,
+    onAssignments: () -> Unit,
     onDevices: () -> Unit,
     onManual: () -> Unit,
     onProfile: () -> Unit,
@@ -71,7 +73,16 @@ internal fun MeasureScreen(
             Text("轻衡", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 22.sp)
             ScaleButton(vm, onDevices)
         }
-        Text(today.format(todayFormat), inset, fontSize = 14.sp, color = MiPalette.Muted)
+        val members by vm.members.collectAsState(initial = emptyList())
+        val pending by vm.pendingCount.collectAsState(initial = 0)
+        Row(inset.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(today.format(todayFormat), Modifier.weight(1f), fontSize = 14.sp, color = MiPalette.Muted)
+            TextButton(onMembers, Modifier.widthIn(max = 120.dp)) {
+                Text(members.find { it.id == vm.currentMemberId }?.displayName ?: "成员", maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            if (pending > 0) TextButton(onAssignments) { Text("待确认 $pending") }
+        }
         val greeting = when (now.hour) {
             in 5..11 -> "早上好"
             in 12..17 -> "下午好"

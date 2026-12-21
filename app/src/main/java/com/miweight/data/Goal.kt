@@ -31,7 +31,7 @@ data class Goal(
     val startCentiKg: Int,
     val targetCentiKg: Int,
     val deadlineEpochDay: Long? = null,
-    @PrimaryKey val id: Int = 1,
+    @PrimaryKey @androidx.room.ColumnInfo(name = "memberId") val id: Long = 1,
 )
 
 internal data class GoalProgress(
@@ -244,5 +244,5 @@ internal fun resolveGoalWrite(
     val existingLoss = existing.targetCentiKg < existing.startCentiKg
     val proposedLoss = proposed.targetCentiKg < proposed.startCentiKg
     require(existingLoss == proposedLoss) { GOAL_DIRECTION }
-    return proposed.copy(id = 1)
+    return proposed.copy(id = existing.id)
 }

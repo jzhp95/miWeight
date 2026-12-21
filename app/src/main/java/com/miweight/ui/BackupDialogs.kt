@@ -113,7 +113,8 @@ internal fun CheckDialog(check: BackupResult.Checked, dismiss: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text((if (check.encrypted) "QHE1 · 已加密" else "未加密") + " · " + check.format)
                 Text("共 ${check.active + check.trash} 条 · 有效 ${check.active} 条 · 回收站 ${check.trash} 条")
-                Text(if (check.hasGoal) "含体重目标" else "无体重目标")
+                Text("成员 ${check.memberCount} 人 · 归档 ${check.archived} 人 · 待确认 ${check.pending} 条")
+                Text("体重目标 ${check.goalCount} 个")
                 Text(if (check.restorable) "文件和容量检查通过，可用于恢复。实际写入仍需足够空间。"
                     else "记录数量或容量超限，无法完整恢复。")
                 Text("本次仅检查文件，未写入本机记录。", color = MiPalette.Muted)

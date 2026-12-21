@@ -34,7 +34,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.miweight.data.MemberScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
@@ -52,6 +57,8 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 
 private object Routes {
+    const val MEMBERS = "members"
+    const val ASSIGNMENTS = "assignments"
     const val REMINDERS = "reminders"
     const val DEVICES = "devices"
     const val TODAY = "today"
@@ -67,6 +74,24 @@ private object Routes {
     const val COMPARE = "compare/{leftId}/{rightId}"
 }
 
+// NavHost retains destination ViewModels in the parent store, even after replacing the controller.
+// Keep them across rotation, but release the whole previous stack on a member change.
+internal class MemberStores : ViewModel() {
+    private var active: MemberScope? = null
+    private var owner: ViewModelStoreOwner? = null
+
+    fun forMember(scope: MemberScope): ViewModelStoreOwner {
+        if (scope != active) {
+            owner?.viewModelStore?.clear()
+            active = scope
+            owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        }
+        return requireNotNull(owner)
+    }
+
+    override fun onCleared() { owner?.viewModelStore?.clear() }
+}
+
 @Composable
 fun MiWeightRoot(todayRequested: Boolean = false, onOpened: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as MiWeightApplication
@@ -74,7 +99,17 @@ fun MiWeightRoot(todayRequested: Boolean = false, onOpened: () -> Unit = {}) {
     when (val current = phase) {
         StartupPhase.Checking -> RecoveryWait()
         is StartupPhase.Blocked -> RecoveryBlocked(current.reason, current.snapshots) { app.retryRecovery() }
-        StartupPhase.Ready -> ReadyRoot(todayRequested, onOpened)
+        StartupPhase.Ready -> {
+            val member by app.repository.selection.collectAsState()
+            val stores: MemberStores = viewModel()
+            androidx.compose.runtime.key(member.id, member.revision) {
+                val owner = remember(member) { stores.forMember(member) }
+                androidx.compose.runtime.CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                    val vm: MeasureViewModel = viewModel { MeasureViewModel(app) }
+                    ReadyRoot(todayRequested, onOpened, vm)
+                }
+            }
+        }
     }
 }
 
@@ -112,9 +147,8 @@ private fun RecoveryBlocked(reason: String, snapshots: List<String>, onRetry: ()
 }
 
 @Composable
-private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
+private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit, weighVm: MeasureViewModel) {
     val nav = rememberNavController()
-    val weighVm: MeasureViewModel = viewModel()
     val session by weighVm.weighSession.collectAsState()
 
     val current by nav.currentBackStackEntryAsState()
@@ -122,7 +156,8 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
     LaunchedEffect(todayRequested, route) {
         if (todayRequested && route != null && route != Routes.TODAY) nav.popBackStack(Routes.TODAY, false)
     }
-    val deferWeigh = route == Routes.SETTINGS || route == Routes.DEVICES || route == Routes.REMINDERS
+    val deferWeigh = route == Routes.MEMBERS || route == Routes.ASSIGNMENTS ||
+        route == Routes.SETTINGS || route == Routes.DEVICES || route == Routes.REMINDERS
     LaunchedEffect(session?.token, deferWeigh) {
         if (!todayRequested && session != null && !deferWeigh &&
             route != Routes.WEIGH && route != Routes.MANUAL && route != Routes.GOAL) {
@@ -145,6 +180,8 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
                     todayRequested = todayRequested,
                     onOpened = onOpened,
                     onPrivacy = { nav.navigate(Routes.PRIVACY) { launchSingleTop = true } },
+                    onMembers = { nav.navigate(Routes.MEMBERS) },
+                    onAssignments = { nav.navigate(Routes.ASSIGNMENTS) },
                     onReminders = { nav.navigate(Routes.REMINDERS) { launchSingleTop = true } },
                     onDevices = { nav.navigate(Routes.DEVICES) { launchSingleTop = true } },
                     onManual = { nav.navigate(Routes.MANUAL) },
@@ -155,6 +192,12 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
                     onOpenGoal = { nav.navigate(Routes.GOAL) },
                     onOpenReport = { period, start -> nav.navigate(reportRoute(period, start)) },
                 )
+            }
+            composable(Routes.MEMBERS) {
+                MemberScreen({ nav.popBackStack() }, { nav.navigate(Routes.ASSIGNMENTS) })
+            }
+            composable(Routes.ASSIGNMENTS) {
+                AssignmentScreen({ nav.popBackStack() })
             }
             composable(Routes.REMINDERS) {
                 ReminderScreen(onBack = { nav.popBackStack() })
@@ -192,7 +235,8 @@ private fun ReadyRoot(todayRequested: Boolean, onOpened: () -> Unit) {
             composable(Routes.WEIGH) {
                 WeighScreen(
                     vm = weighVm,
-                    onClose = { nav.popBackStack() },
+                    onClose = { if (nav.currentDestination?.route == Routes.WEIGH) nav.popBackStack() },
+                    onAssignments = { nav.navigate(Routes.ASSIGNMENTS) { popUpTo(Routes.WEIGH) { inclusive = true } } },
                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                     onOpenRecord = { id -> nav.navigate("detail/$id") },
                 )
@@ -242,6 +286,8 @@ private fun Journal(
     todayRequested: Boolean,
     onOpened: () -> Unit,
     onPrivacy: () -> Unit,
+    onMembers: () -> Unit,
+    onAssignments: () -> Unit,
     onReminders: () -> Unit,
     onDevices: () -> Unit,
     onManual: () -> Unit,
@@ -276,7 +322,7 @@ private fun Journal(
             state.SaveableStateProvider(selected.name) {
                 when (selected) {
                     Tab.Today -> MeasureScreen(
-                        vm, history, now, onDevices, onManual, onOpenProfile, onOpenRecord, onOpenGoal, onOpenReport,
+                        vm, history, now, onMembers, onAssignments, onDevices, onManual, onOpenProfile, onOpenRecord, onOpenGoal, onOpenReport,
                     ) { selected = Tab.Trends }
                     Tab.Trends -> TrendsScreen(
                         history,
@@ -286,7 +332,7 @@ private fun Journal(
                         onOpenRecord,
                         onOpenReport,
                     )
-                    Tab.Account -> AccountScreen(vm, history, now, onPrivacy, onReminders, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
+                    Tab.Account -> AccountScreen(vm, history, now, onPrivacy, onMembers, onReminders, onDevices, onOpenHistory, onOpenProfile, onOpenSettings, onOpenGoal)
                 }
             }
         }

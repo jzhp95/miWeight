@@ -83,6 +83,11 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
                 return
             }
             val manual = item.source == ManualMeasurement.SOURCE
+            if (!manual) {
+                var assigning by remember { mutableStateOf(false) }
+                TextButton({ assigning = true }) { Text("重新分配") }
+                if (assigning) AssignmentDialog(item, { assigning = false }, onBack)
+            }
             var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
             Text(item.measuredAt.asDateTime(true), Modifier.align(Alignment.CenterHorizontally),
                 fontSize = 14.sp, color = MiPalette.Muted)

@@ -25,10 +25,10 @@
 | V270-1 | 口令封装 | ProtectedArchiveTest | 未实施 | — |
 | V270-2 | 导出与只读检查 | BackupFlowTest | 未实施 | — |
 | V270-3 | 数据边界说明 | PrivacyCopyTest | 未实施 | — |
-| V280-1 | 数据迁移与归属 | MemberMigrationTest | 未实施 | — |
-| V280-2 | 隔离与切换 | MemberScopeTest | 未实施 | — |
-| V280-3 | 待确认与重分配 | AssignmentPolicyTest | 未实施 | — |
-| V280-4 | 家庭备份 | FamilyArchiveTest | 未实施 | — |
+| V280-1 | 数据迁移与归属 | MemberMigrationTest | 待验证 | 2 项通过。合成 v3 逐行保留，主人键兼容，名称及归档限制。Room 迁移待测。 |
+| V280-2 | 隔离与切换 | MemberScopeTest | 待验证 | 4 项通过。成员流、导出校验、提醒及目标草稿。切换首帧、通知与桌面待测。 |
+| V280-3 | 待确认与重分配 | AssignmentPolicyTest | 待验证 | 2 项通过。样本数、时间窗、边界、冲突、重复确认及清除旧估算。真实秤待测。 |
+| V280-4 | 家庭备份 | FamilyArchiveTest | 待验证 | 5 项通过。明文及口令往返、非法归属、限定合并、CSV、日志恢复。实际写库待测。 |
 | V290-1 | 深色与阅读 | AccessibleSummaryTest | 未实施 | — |
 | V290-2 | 长历史性能 | LargeHistoryTest | 未实施 | — |
 | V290-3 | 版本回归与发布说明 | ArchiveCompatibilityTest | 未实施 | — |
@@ -219,3 +219,34 @@ ui/AccountScreen.kt、ui/Root.kt、ui/PrivacyScreen.kt 增加「我的 → 数�
 - G03、G04、G07、G08 具备纯逻辑与静态证据。仍需真机检查选择器取消、切后台、进程重建、口令输入法、旋转与大字、只读和磁盘不足、SAF 回读、旧文件与加密文件的只读检查和导入确认。用合成数据操作，避免覆盖真实记录。
 - G09 arm64、JDK 21，既有历史筛选 0、1、500、50000 条 5 轮中位数约 0.002、0.006、0.57、16.15 ms。加密导出和解密会在内存中处理整个文件，低内存手机上的峰值内存与口令派生耗时待测。
 - 尚未提交、推送或安装。下版接续点为 2.8.0 家庭成员与称重归属。
+
+## 2.8.0 家庭成员与称重归属 · 2026-12-21
+
+基线为 main 的 d9923d1（2.7.0）。本地工作区在 app/build.gradle.kts 升到 2.8.0 / 12。未新增权限、外部服务或配置开关。成员只分组，无身份鉴别。未提交、推送、安装或使用真实手机记录。
+
+### 实施与兼容性
+
+以下源码路径相对 app/src/main/java/com/miweight。测试同名包位于 app/src/test/java。
+
+- V280-1 启动经 MiWeightApplication、ble/ScaleRepository、data/AppDatabase 和 LegacyRows。注册 1→2→3→4→5。旧恢复日志先检查版本再按旧结构回写，校验不匹配则阻断。4→5 保存 v3 快照，原 DataStore 资料和旧目标归主人，旧记录不改编号、键和原帧。对照 KSP 生成的 AppDatabase_Impl，members 的 displayName 唯一，weight_goal 主键为 memberId，measurements.memberId 可空且默认 1，增加成员、删除时间、测量时间联合索引。沿用全局去重键唯一索引，不新增外键。
+- V280-2 我的 → 家庭成员以及今天顶部连接 ui/MemberScreen、Root 和 ViewModels。data/MemberEntity、MemberDao、MeasurementDao、GoalDao 及各页面按成员读取，切换清空旧导航和页面状态。DeviceStore 在本机保存选择。ReminderReceiver、ReminderStore、ReminderDelivery 及 ui/ReminderScreen 沿用本机一个提醒，绑定保存者，替换他人提醒前提示。多人桌面隐藏记录状态。
+- V280-3 称重完成或今天 → 待确认，详情 → 重新分配。ui/WeighScreen、AssignmentScreen、DetailScreen 连接 ble/AssignmentPolicy 和 ScaleRepository。仅有主人时保持自动入账，其他成员即使全部归档也须确认。打开单条记录时查询活跃成员近 30 天各最近 5 条。至少 3 条且唯一中位数相差不超过 2 kg 才给建议。快照后事务复核原归属并按新成员重算。
+- V280-4 我的 → 数据管理 → 全部成员备份、仅检查、恢复和 CSV。ui/DataViewModel、SettingsScreen、BackupFlow、BackupDialogs 连接 data/Archive、ArchiveCapacity、ImportPlan 和 Snapshots。读取 v1…4 与 QHE1，默认写 QHE1 包裹 v4。仅默认名称且只有主人、所有记录归主人、容量临界时允许无损沿用旧格式。v4 仅全量恢复，旧包完整恢复替换为单主人，合并和 CSV 先选成员。恢复后返回主人并清旧提醒。自动快照为本机私有明文，最多 5 份。
+- 改编码前用 2.7.0 写出的合成样本 app/src/test/resources/qingheng-v3-family.qh，SHA-256 为 61d026ed7bb6ada43c6164ab63b534d3a1883691db052eeb2b83476743a47f5f。含软删、标签、原帧和目标。新增测试初次编译缺成员类型和方法，之后补测非主人目标编辑出现草稿丢失成员编号，已修复并复测。
+
+### 复测与手验边界
+
+```sh
+./gradlew --offline :app:testDebugUnitTest --tests com.miweight.data.MemberMigrationTest --tests com.miweight.ui.MemberScopeTest --tests com.miweight.ble.AssignmentPolicyTest --tests com.miweight.data.FamilyArchiveTest
+./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+两条命令均退出 0。定向 13 项通过，全量 305 项通过，0 失败、0 错误、0 跳过。JUnit XML 位于 app/build/test-results/testDebugUnitTest/。app/build/reports/lint-results-debug.txt 为 0 错误、10 条原有警告，与基线逐条一致。git diff --check 通过。aapt 核验 app/build/outputs/apk/debug/app-debug.apk 为 com.miweight 2.8.0 / 12。
+
+- G01、G02 沿用空状态、日期与固定时钟单测。待在无资料的新成员下观察首页、跨日和未来时间处理。
+- G03、G08 无界面截图。待用合成成员 A、B 在 320/360dp、横屏、大字号、读屏下反复执行 A→B→A，检查首帧、旋转、草稿、双击保存、选择器取消和称重打断。
+- G04、G05、G10、G12 具备字节往返、临时目录日志回滚、过期请求、合并去重、KSP 和迁移 SQL 静态证据。已确认本机 Docker MySQL 运行中，无法替代 Android Room，未执行数据库测试。实际逐版迁移、空间不足、恢复进程被杀、归档和撤销、软删和永久删除均待实测。
+- G06 已跑去重和归属逻辑。待实秤验证广播再同步同一帧、先确认后补阻抗、断线重连和权限拒绝。
+- G07、G11 导出范围、隐私文案和提醒绑定有单测。待验证两处导出入口、系统分享、桌面刷新、归档后闹钟取消和真实通知。建议使用不同成员的合成备注及标签核对。
+- G09 arm64、Temurin 21.0.13，已有历史筛选测试 0、1、500、50000 行中位耗时为 0.0017、0.0048、0.75、8.47 ms。未测家庭备份、建议查询在手机上的峰值内存及耗时。
+- 候选包不代表发布验收。回退前须保留升级前旧版备份和新增数据，不能让旧程序直接打开 Room 5。下一版接续 2.9.0 深色与阅读、长历史性能、回归与发布说明。

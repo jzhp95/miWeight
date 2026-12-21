@@ -8,8 +8,12 @@ internal data class ReminderState(
     val plan: ReminderSchedule? = null,
     val generation: Long = 0,
     val handled: LocalDate? = null,
+    val memberId: Long = OWNER,
 ) {
-    fun replace(next: ReminderSchedule?) = copy(plan = next, generation = generation + 1)
+    fun replace(next: ReminderSchedule?, member: Long = memberId) = copy(
+        plan = next, generation = generation + 1, memberId = member,
+        handled = handled.takeIf { memberId == member },
+    )
 }
 
 // Serialized with edits and deletion. Consume the day before posting so a repeated

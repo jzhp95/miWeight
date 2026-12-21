@@ -44,6 +44,7 @@ internal data class ImportPlan(
     val conflicts: List<String>,
     val errors: List<String>,
     val ignoredColumns: List<String> = emptyList(),
+    val target: Long = OWNER,
 )
 
 internal fun ImportPlan.invalidatedBy(current: Archive): Boolean = current != original
@@ -95,15 +96,30 @@ internal fun planImport(
     compare: FieldCompare = FieldCompare.Payload,
     lines: List<Int> = emptyList(),
     ignoredColumns: List<String> = emptyList(),
+    target: Long = OWNER,
 ): ImportPlan {
-    val keys = original.rows.associateByTo(mutableMapOf()) { it.dedupKey }
-    val lookup by lazy(LazyThreadSafetyMode.NONE) { ReadingIndex(original.rows) }
+    if (backup?.format == FAMILY_VERSION) {
+        return ImportPlan(original, backup, emptyList(), 0, emptyList(), emptyList(), target = target)
+    }
+    val family = original.format == FAMILY_VERSION
+    val targetProfile = if (family) {
+        requireNotNull(original.members.find { it.member.id == target && it.member.archivedAt == null }).member.profile
+    } else original.profile
+    val local = original.rows.filter { it.memberId == target }
+    val foreign = original.rows.filter { it.memberId != target }.mapTo(HashSet()) { it.dedupKey }
+    val keys = local.associateByTo(mutableMapOf()) { it.dedupKey }
+    val lookup by lazy(LazyThreadSafetyMode.NONE) { ReadingIndex(local) }
     val additions = mutableListOf<MeasurementEntity>()
     val conflicts = mutableListOf<String>()
     var duplicates = 0
     val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
-    incoming.forEachIndexed { index, row ->
+    incoming.forEachIndexed { index, raw ->
         val line = lines.getOrElse(index) { index + 1 }
+        val row = if (family) MeasurementMapper.applyMetrics(raw.forMember(target), targetProfile) else raw
+        if (row.dedupKey in foreign) {
+            conflicts += "第 $line 行 · 已存在同一来源记录，无法重复归属"
+            return@forEachIndexed
+        }
         val hit = keys[row.dedupKey] ?: lookup.same(row)
         if (hit != null) {
             when {
@@ -125,7 +141,7 @@ internal fun planImport(
             lookup.add(stored)
         }
     }
-    return ImportPlan(original, backup, additions, duplicates, conflicts, errors, ignoredColumns)
+    return ImportPlan(original, backup, additions, duplicates, conflicts, errors, ignoredColumns, target)
 }
 
 private fun fieldsMatch(existing: MeasurementEntity, incoming: MeasurementEntity, compare: FieldCompare): Boolean =
@@ -164,7 +180,7 @@ private fun conflictLine(
 
 private val csvTime = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm[:ss]").withResolverStyle(ResolverStyle.STRICT)
 
-internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneId): ImportPlan {
+internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneId, target: Long = OWNER): ImportPlan {
     val records = csvRecords(text.removePrefix("\uFEFF")).iterator()
     require(records.hasNext()) { "CSV 没有表头" }
     val header = records.next().map { it.trim() }
@@ -211,7 +227,7 @@ internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneI
                 visceralFat = metric("内脏脂肪", 100.0), bmr = metric("基础代谢kcal", 20000.0),
                 tagsMask = tagsMask,
             )
-            rows += MeasurementMapper.applyMetrics(base, original.profile)
+            rows += if (original.format == FAMILY_VERSION) base else MeasurementMapper.applyMetrics(base, original.profile)
             lineNumbers += number
         } catch (_: java.time.DateTimeException) {
             errors += "第 $number 行 · 时间格式错误"
@@ -229,6 +245,7 @@ internal fun parseCsv(text: String, original: Archive, now: Instant, zone: ZoneI
         compare = FieldCompare.Csv(header.toSet()),
         lines = lineNumbers,
         ignoredColumns = ignored,
+        target = target,
     )
 }
 

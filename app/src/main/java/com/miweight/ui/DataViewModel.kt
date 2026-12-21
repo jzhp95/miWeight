@@ -18,12 +18,16 @@ import kotlinx.coroutines.flow.stateIn
 
 internal sealed interface PasswordRequest {
     data class Create(val destination: Uri? = null) : PasswordRequest
-    data class Unlock(val uri: Uri, val mode: BackupMode) : PasswordRequest
+    data class Unlock(val uri: Uri, val mode: BackupMode, val target: Long) : PasswordRequest
 }
 
 class DataViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val repo = (app as MiWeightApplication).repository
+    private val opened = repo.selection.value
+    internal val members = repo.members
+    internal val currentId = opened.id
+    private suspend fun archive() = repo.archive(opened)
     val pairs = repo.history.map { suspectedDuplicates(it) }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val trash = repo.trash.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -129,8 +133,8 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
                 when (prompt) {
                     is PasswordRequest.Create -> {
                         val file = withContext(Dispatchers.IO) {
-                            val current = repo.archive()
-                            val data = current.copy(format = ArchiveCodec.portableVersion(current))
+                            val current = archive()
+                            val data = ArchiveCodec.portableArchive(current)
                             ensureActive()
                             ProtectedArchive.seal(data, password)
                         }
@@ -147,7 +151,7 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
                         val result = withContext(Dispatchers.IO) {
                             val file = checkNotNull(resolver.openInputStream(prompt.uri)).use(::readBackupBytes)
                             ensureActive()
-                            inspectBackup(file, password, prompt.mode, repo::archive)
+                            inspectBackup(file, password, prompt.mode, prompt.target, ::archive)
                         }
                         request = null
                         showResult(result)
@@ -170,7 +174,7 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    internal fun openBackup(uri: Uri?, mode: BackupMode) {
+    internal fun openBackup(uri: Uri?, mode: BackupMode, target: Long = opened.id) {
         if (uri == null) return
         perform {
             val result = withContext(Dispatchers.IO) {
@@ -184,36 +188,36 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (isProtectedBackup(header)) return@use null
                     input.reset()
-                    inspectBackup(readBackupBytes(input), null, mode, repo::archive)
+                    inspectBackup(readBackupBytes(input), null, mode, target, ::archive)
                 }
             }
-            if (result == null) request = PasswordRequest.Unlock(uri, mode) else showResult(result)
+            if (result == null) request = PasswordRequest.Unlock(uri, mode, target) else showResult(result)
             null
         }
     }
 
-    fun loadCsv(uri: Uri) {
+    fun loadCsv(uri: Uri, target: Long) {
         perform {
             encrypted = false
             preview = withContext(Dispatchers.IO) {
-                val original = repo.archive()
+                val original = archive()
                 checkNotNull(resolver.openInputStream(uri)).use { input ->
                     val text = input.limited().bufferedReader(Charsets.UTF_8).readText()
                     require('\uFFFD' !in text) { "请使用 UTF-8 编码的 CSV" }
-                    parseCsv(text, original, Instant.now(), ZoneId.systemDefault())
+                    parseCsv(text, original, Instant.now(), ZoneId.systemDefault(), target)
                 }
             }
             null
         }
     }
 
-    fun loadSnapshot(file: File) {
+    fun loadSnapshot(file: File, target: Long) {
         perform {
             encrypted = false
             preview = withContext(Dispatchers.IO) {
                 require(file in repo.snapshots.list()) { "快照已更新，请重新选择" }
                 val data = ArchiveCodec.readLocal(file)
-                planImport(repo.archive(), data.rows, data)
+                planImport(archive(), data.rows, data, target = target)
             }
             null
         }
@@ -238,7 +242,7 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
                 preview = null
                 return@perform "没有可合并的新记录，未写入"
             }
-            repo.applyImport(plan, replace)
+            repo.applyImport(opened, plan, replace)
             dismiss()
             if (replace) "完整恢复成功，含回收站共 ${plan.backup!!.rows.size} 条"
             else "已新增 ${plan.additions.size} 条，原有记录和个人资料保留"
@@ -246,17 +250,17 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun restore(row: MeasurementEntity) = perform {
-        repo.restoreRow(row.id)
+        repo.restoreRow(opened, row.id)
         "已恢复记录"
     }
 
     fun trashOne(row: MeasurementEntity) = perform {
-        repo.delete(row.id)
+        repo.delete(opened, row.id)
         "已移入回收站"
     }
 
     fun purge(row: MeasurementEntity) = perform {
-        repo.purge(row.id)
+        repo.purge(opened, row.id)
         "该记录已从回收站永久删除"
     }
 }

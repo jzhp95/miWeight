@@ -34,6 +34,9 @@ import kotlinx.coroutines.launch
 
 internal class ReminderViewModel(app: Application) : AndroidViewModel(app) {
     private val reminders = (app as MiWeightApplication).reminders
+    private val opened = (app as MiWeightApplication).repository.selection.value
+    var otherPlan by mutableStateOf(false)
+        private set
     var saved by mutableStateOf<ReminderSchedule?>(null)
         private set
     var loaded by mutableStateOf(false)
@@ -52,7 +55,9 @@ internal class ReminderViewModel(app: Application) : AndroidViewModel(app) {
     init { load() }
 
     fun load() = perform {
-        saved = reminders.read().plan
+        val state = reminders.read()
+        otherPlan = state.plan != null && state.memberId != opened.id
+        saved = state.plan.takeUnless { otherPlan }
         days = saved?.days.orEmpty()
         time = saved?.time ?: LocalTime.of(8, 0)
         loaded = true
@@ -71,13 +76,14 @@ internal class ReminderViewModel(app: Application) : AndroidViewModel(app) {
 
     fun save() = perform {
         val plan = ReminderSchedule(days, time)
-        saved = reminders.save(plan).plan
+        saved = reminders.save(plan, opened).plan
+        otherPlan = false
         denied = false
         message = "提醒已保存"
     }
 
     fun remove() = perform {
-        reminders.save(null)
+        reminders.save(null, opened)
         saved = null
         days = emptySet()
         denied = false
@@ -129,6 +135,7 @@ internal fun ReminderScreen(onBack: () -> Unit, vm: ReminderViewModel = viewMode
                 else TextButton(onClick = vm::load) { Text("读取失败，点此重试") }
                 return@Column
             }
+            if (vm.otherPlan) Text("本机已有其他成员的提醒。保存后将替换为当前成员的提醒。", color = MiPalette.Obese)
             Text("提醒时间", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             TextButton(onClick = { editing = true }, enabled = !vm.busy) {
                 Text(vm.time.toString(), fontSize = 38.sp, color = MiPalette.Selected)

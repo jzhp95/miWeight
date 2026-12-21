@@ -174,8 +174,8 @@ class RecordTagsTest {
             shots.save(Archive(UserProfile(), listOf(manual().copy(tagsMask = 1)), goal), "升级前", version = ARCHIVE_VERSION_V2)
         }
         assertTrue(refused.message!!.contains("标签"))
-        assertEquals(4, ROOM_VERSION)
-        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4), ROOM_MIGRATION_STEPS)
+        assertEquals(5, ROOM_VERSION)
+        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5), ROOM_MIGRATION_STEPS)
         assertEquals(
             "ALTER TABLE measurements ADD COLUMN tagsMask INTEGER NOT NULL DEFAULT 0",
             TAGS_COLUMN_SQL,

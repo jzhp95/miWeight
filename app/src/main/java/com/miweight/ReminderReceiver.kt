@@ -87,9 +87,19 @@ internal class Reminders(private val app: MiWeightApplication) {
 
     suspend fun read() = lock.withLock { store.read() }
 
-    suspend fun save(plan: ReminderSchedule?) = lock.withLock {
+    suspend fun cancelFor(member: Long?) = lock.withLock {
         val old = store.read()
-        val next = old.replace(plan)
+        if (member != null && old.memberId != member) return@withLock
+        store.write(ReminderState(generation = old.generation + 1))
+        cancel(old.generation)
+        notifications.cancel(NOTICE)
+    }
+
+    suspend fun save(plan: ReminderSchedule?, opened: MemberScope) = lock.withLock {
+        opened.checkCurrent(app.repository.selection.value)
+        val old = store.read()
+        require(plan != null || old.memberId == opened.id) { "提醒归属已变化" }
+        val next = old.replace(plan, opened.id)
         if (plan != null) {
             if (!permitted()) throw SecurityException()
             notifications.createNotificationChannel(
@@ -125,7 +135,7 @@ internal class Reminders(private val app: MiWeightApplication) {
         val zone = ZoneId.systemDefault()
         deliverReminder(state, token, due, now, zone,
             schedule = { schedule(token, it) },
-            recorded = { app.hasReading(todayWindow(Instant.now(), zone)) },
+            recorded = { app.hasReading(todayWindow(Instant.now(), zone), state.memberId) },
             mark = { store.write(state.copy(handled = it)) },
             notify = {
                 if (permitted() && zone == ZoneId.systemDefault() &&

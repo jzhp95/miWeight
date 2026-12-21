@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "measurements",
-    indices = [Index(value = ["dedupKey"], unique = true)],
+    indices = [Index(value = ["dedupKey"], unique = true), Index(value = ["memberId", "deletedAt", "measuredAt"])],
 )
 data class MeasurementEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -55,4 +55,5 @@ data class MeasurementEntity(
     val note: String? = null,
     val deletedAt: Long? = null,
     @ColumnInfo(defaultValue = "0") val tagsMask: Int = 0,
+    @ColumnInfo(defaultValue = "1") val memberId: Long? = 1L,
 )

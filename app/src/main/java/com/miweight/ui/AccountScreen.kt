@@ -27,6 +27,7 @@ internal fun AccountScreen(
     history: List<com.miweight.data.MeasurementEntity>,
     now: java.time.ZonedDateTime,
     onPrivacy: () -> Unit,
+    onMembers: () -> Unit,
     onReminders: () -> Unit,
     onDevices: () -> Unit,
     onHistory: () -> Unit,
@@ -35,13 +36,16 @@ internal fun AccountScreen(
     onGoal: () -> Unit,
     exportVm: HistoryViewModel = viewModel(),
 ) {
+    val members by vm.members.collectAsState(initial = emptyList())
+    val name = members.find { it.id == vm.currentMemberId }?.displayName
     val profile by vm.profile.collectAsState()
     val goal by vm.goal.collectAsState()
     val context = LocalContext.current
     val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
-        Text("我的", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(name?.let { "我的 · $it" } ?: "我的", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(28.dp))
+        MenuLine(Icons.Outlined.Person, "家庭成员", "管理与切换", onMembers)
         MenuLine(Icons.Outlined.Person, "身体资料", if (profile.complete) "" else "待完善", onProfile)
         val current = firstCurrent(history, now.toInstant().toEpochMilli())
         val goalNote = goal?.progress(current?.weightKg?.toCentiKg(), now.toLocalDate())?.label.orEmpty()

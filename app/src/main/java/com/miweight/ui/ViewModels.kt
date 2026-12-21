@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -45,7 +46,10 @@ import kotlinx.coroutines.withContext
 class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     private val weightApp = app as MiWeightApplication
     private val repository = weightApp.repository
-    private val profileStore = weightApp.profileStore
+    private val opened = repository.selection.value
+    val members = repository.members
+    val currentMemberId = repository.selection.value.id
+    val pendingCount = repository.pendingCount
 
     val status = repository.status
     val sync = repository.sync
@@ -59,16 +63,16 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
     val devices = repository.deviceList
     val info = repository.deviceInfo
     val logs = repository.logs
-    val recent = repository.recent.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val history = repository.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val goal = repository.goals.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val profile = profileStore.profile.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserProfile())
+    val recent = repository.recent.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+    val history = repository.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+    val goal = repository.goals.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
+    val profile = repository.profile.filterNotNull().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), UserProfile())
     private val loaded = MutableStateFlow(false)
     val profileLoaded = loaded.asStateFlow()
 
     init {
         viewModelScope.launch {
-            profileStore.profile.first()
+            repository.profile.filterNotNull().first()
             loaded.value = true
         }
     }
@@ -84,6 +88,7 @@ class MeasureViewModel(app: Application) : AndroidViewModel(app) {
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = (app as MiWeightApplication).repository
+    private val opened = repository.selection.value
     private val gate = HistoryResults()
     private var zone = ZoneId.systemDefault()
     private val requests = MutableStateFlow(gate.begin(HistoryQuery())!!)
@@ -101,7 +106,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
             if (error is CancellationException) throw error
             if (requests.value == token) failed = true
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
 
     fun retry() = updateQuery(query)
 
@@ -220,7 +225,8 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val described = describeExport(scope)
-                val file = repository.exportCsv(scope, confirmed.rows, confirmed::currentRows)
+                val file = repository.exportCsv(opened, scope, confirmed.rows, confirmed::currentRows)
+                opened.checkCurrent(repository.selection.value)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/csv"
@@ -251,6 +257,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
 class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = (app as MiWeightApplication).repository
+    private val opened = repository.selection.value
 
     var saving by mutableStateOf(false)
         private set
@@ -280,9 +287,9 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val memo = normalizeNote(note)
                 val mask = RecordTags.checked(tagsMask)
-                savedId = if (original == null) repository.addManualMeasurement(requireNotNull(entry), memo, mask)
+                savedId = if (original == null) repository.addManualMeasurement(opened, requireNotNull(entry), memo, mask)
                 else {
-                    repository.edit(original, entry, memo, mask)
+                    repository.edit(opened, original, entry, memo, mask)
                     original.id
                 }
             } catch (invalid: IllegalArgumentException) {
@@ -300,8 +307,9 @@ class ManualMeasurementViewModel(app: Application) : AndroidViewModel(app) {
 
 class DetailViewModel(app: Application, savedStateHandle: SavedStateHandle) : AndroidViewModel(app) {
     private val repository = (app as MiWeightApplication).repository
+    private val opened = repository.selection.value
     private val id = checkNotNull(savedStateHandle.get<String>("id")).toLong()
-    val entity = repository.observe(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val entity = repository.observe(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
 
     var deleteError by mutableStateOf<String?>(null)
         private set
@@ -310,7 +318,7 @@ class DetailViewModel(app: Application, savedStateHandle: SavedStateHandle) : An
         viewModelScope.launch {
             try {
                 deleteError = null
-                repository.delete(id)
+                repository.delete(opened, id)
                 onDone()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -323,8 +331,8 @@ class DetailViewModel(app: Application, savedStateHandle: SavedStateHandle) : An
 
 class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val weightApp = app as MiWeightApplication
-    private val store = weightApp.profileStore
     private val repository = weightApp.repository
+    private val opened = repository.selection.value
 
     var sex by mutableStateOf<Sex?>(null)
     var heightText by mutableStateOf("")
@@ -334,7 +342,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            val saved = store.profile.first()
+            val saved = repository.profile.filterNotNull().first()
             sex = saved.sex
             heightText = saved.heightCm?.toHeightText().orEmpty()
             birthday = saved.birthday
@@ -361,7 +369,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             try {
-                repository.saveProfile(UserProfile(chosenSex, height, chosenBirthday))
+                repository.saveProfile(opened, UserProfile(chosenSex, height, chosenBirthday))
                 onDone()
             } catch (error: CancellationException) {
                 throw error

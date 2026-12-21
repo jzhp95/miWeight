@@ -100,6 +100,7 @@ internal class GoalForm(private val saved: SavedStateHandle) {
     // Keep the editor's baseline across Flow emissions and process recreation.
     fun startEdit() {
         if (saved.get<Boolean>(DIRTY) == true) return
+        saved[BASE_MEMBER] = original?.id
         saved[BASE_AT] = original?.startAt
         saved[BASE_START] = original?.startCentiKg
         saved[BASE_TARGET] = original?.targetCentiKg
@@ -111,6 +112,7 @@ internal class GoalForm(private val saved: SavedStateHandle) {
         if (saved.get<Boolean>(DIRTY) != true) return original
         val at = saved.get<Long>(BASE_AT) ?: return null
         return Goal(
+            id = saved.get<Long>(BASE_MEMBER) ?: com.miweight.data.OWNER,
             startAt = at,
             startCentiKg = checkNotNull(saved.get<Int>(BASE_START)),
             targetCentiKg = checkNotNull(saved.get<Int>(BASE_TARGET)),
@@ -270,6 +272,7 @@ internal class GoalForm(private val saved: SavedStateHandle) {
         const val TARGET = "goalTarget"
         const val DEADLINE = "goalDeadline"
         const val DIRTY = "goalDirty"
+        const val BASE_MEMBER = "goalBaseMember"
         const val BASE_AT = "goalBaseAt"
         const val BASE_START = "goalBaseStart"
         const val BASE_TARGET = "goalBaseTarget"
@@ -284,6 +287,7 @@ internal class GoalForm(private val saved: SavedStateHandle) {
 
 class GoalViewModel(app: Application, saved: SavedStateHandle) : AndroidViewModel(app) {
     private val repository = (app as MiWeightApplication).repository
+    private val opened = repository.selection.value
     private val form = GoalForm(saved)
     internal var state by mutableStateOf(form.state())
         private set
@@ -331,7 +335,7 @@ class GoalViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
         state = form.state()
         viewModelScope.launch {
             try {
-                repository.saveGoal(proposed, confirmed, baseline)
+                repository.saveGoal(opened, proposed, confirmed, baseline)
                 form.succeed()
             } catch (error: CancellationException) {
                 throw error
@@ -347,7 +351,7 @@ class GoalViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
     fun end() {
         viewModelScope.launch {
             try {
-                repository.endGoal(confirmed = true)
+                repository.endGoal(opened, confirmed = true)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
