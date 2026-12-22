@@ -45,20 +45,29 @@ internal class StorageGate {
 /** The caller holds the same storage gate during replacement, rollback and startup recovery. */
 internal class RestoreCoordinator(
     private val journal: RestoreJournal,
+    private val afterCommit: suspend () -> Unit = {},
     private val writeAndVerify: suspend (Archive, Boolean) -> Unit,
 ) {
+    private suspend fun finishReplacement() {
+        afterCommit()
+        journal.discardBackup()
+        journal.finishCleanup()
+    }
+
     suspend fun recover(required: Boolean): RecoveryAction {
         val status = journal.inspect()
         val action = RecoveryPolicy.action(status.pending, status.backupValid)
         when (action) {
             RecoveryAction.Block -> error(RECOVERY_BLOCKED_MESSAGE)
             RecoveryAction.Proceed -> {
-                check(!required) { RECOVERY_BLOCKED_MESSAGE }
+                if (journal.needsCleanup()) finishReplacement()
+                else check(!required) { RECOVERY_BLOCKED_MESSAGE }
                 journal.cleanupIdle()
             }
             RecoveryAction.RollBack -> {
                 val (original, flag) = journal.readVerified()
                 writeAndVerify(original, flag)
+                journal.finishCleanup()
                 journal.clearPending()
                 journal.discardBackup()
             }
@@ -77,6 +86,7 @@ internal class RestoreCoordinator(
             journal.publish(before, recalculate)
             published = true
             writeAndVerify(incoming, false)
+            journal.prepareCleanup()
             journal.clearPending()
         } catch (failure: Exception) {
             if (!published && !journal.inspect().pending) throw failure
@@ -89,6 +99,11 @@ internal class RestoreCoordinator(
             if (failure is CancellationException) throw failure
             throw IllegalArgumentException("恢复未能完成，已退回原数据", failure)
         }
-        journal.discardBackup()
+        try {
+            finishReplacement()
+        } catch (failure: Exception) {
+            onBlocked()
+            throw IllegalArgumentException(CLEANUP_BLOCKED_MESSAGE, failure)
+        }
     }
 }

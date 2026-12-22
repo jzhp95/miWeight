@@ -13,7 +13,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.MiWeightApplication
 import com.miweight.data.*
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -74,11 +74,11 @@ internal fun MemberScreen(onBack: () -> Unit, onAssignments: () -> Unit, vm: Fam
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
             item {
-                Text("成员用于分开记录。同一手机上的使用者都可以切换成员。添加成员后，新的秤记录需手动确认归属。", color = MiPalette.Muted)
+                Text("成员用于分开记录。同一手机上的使用者都可以切换成员。添加成员后，新的秤记录需手动确认归属。", color = palette.Muted)
                 TextButton(onAssignments) { Text("待确认 · $count 条") }
             }
             items(members, key = { it.id }) { member ->
-                HorizontalDivider(color = MiPalette.Line)
+                HorizontalDivider(color = palette.Line)
                 val current = member.id == vm.current
                 val archived = member.archivedAt != null
                 Text(member.displayName, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
@@ -87,7 +87,7 @@ internal fun MemberScreen(onBack: () -> Unit, onAssignments: () -> Unit, vm: Fam
                     current -> "当前成员"
                     member.id == OWNER -> "本机主人"
                     else -> "家庭成员"
-                }, color = MiPalette.Muted)
+                }, color = palette.Muted)
                 FlowRow {
                     if (!current && !archived) TextButton({ open(Action.Switch, member) }) { Text("切换") }
                     TextButton({ open(Action.Name, member) }) { Text("改名") }

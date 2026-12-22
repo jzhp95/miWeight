@@ -54,7 +54,10 @@ private class ReadingIndex(existing: Collection<MeasurementEntity>) {
     private data class Exact(val second: Long, val weight: Int)
     private data class Bucket(val minute: Long, val tenthKg: Int)
     private val seconds = HashMap<Exact, MeasurementEntity>()
-    private val buckets = HashMap<Bucket, MutableList<MeasurementEntity>>()
+    // Equal instant, weight and origin always have identical proximity. Retain the
+    // tie-break winner only, without changing the separate exact-match index.
+    private data class Sample(val time: Long, val weight: Double, val origin: String, val address: String)
+    private val buckets = HashMap<Bucket, MutableMap<Sample, MeasurementEntity>>()
 
     init { existing.forEach(::add) }
 
@@ -66,7 +69,10 @@ private class ReadingIndex(existing: Collection<MeasurementEntity>) {
     fun add(row: MeasurementEntity) {
         seconds.putIfAbsent(exact(row), row)
         val key = Bucket(Math.floorDiv(row.measuredAt, 60000L), (row.weightKg * 10).toInt())
-        buckets.getOrPut(key) { mutableListOf() }.add(row)
+        val samples = buckets.getOrPut(key) { HashMap() }
+        val sample = Sample(row.measuredAt, row.weightKg, row.originLabel(), row.deviceAddress)
+        val old = samples[sample]
+        if (old == null || row.id < old.id || row.id == old.id && row.dedupKey < old.dedupKey) samples[sample] = row
     }
 
     fun same(row: MeasurementEntity) = seconds[exact(row)]
@@ -80,12 +86,23 @@ private class ReadingIndex(existing: Collection<MeasurementEntity>) {
         var best: MeasurementEntity? = null
         for (m in minute - 2..minute + 2) for (w in weight - 1..weight + 1) {
             val candidates = buckets[Bucket(m, w)] ?: continue
-            for (item in candidates) {
+            for (item in candidates.values) {
                 if (item.similarTo(row) && (best == null || order.compare(item, best) < 0)) best = item
             }
         }
         return best
     }
+}
+
+// The scale clock in the key is stable across time zones. Its last two
+// fields are impedance and unit. A late impedance must not create a second reading.
+private data class ScaleIdentity(val address: String, val prefix: String, val raw: Int, val unit: String)
+
+private fun MeasurementEntity.scaleIdentity(): ScaleIdentity? {
+    if (!scaleTimeValid || source == ManualMeasurement.SOURCE) return null
+    val prefix = dedupKey.substringBeforeLast('|').substringBeforeLast('|')
+    if (!prefix.startsWith("$deviceAddress|") || !prefix.endsWith("|$weightRaw")) return null
+    return ScaleIdentity(deviceAddress, prefix, weightRaw, unit)
 }
 
 internal fun planImport(
@@ -107,7 +124,17 @@ internal fun planImport(
     } else original.profile
     val local = original.rows.filter { it.memberId == target }
     val foreign = original.rows.filter { it.memberId != target }.mapTo(HashSet()) { it.dedupKey }
+    val physical = HashMap<ScaleIdentity, MeasurementEntity>()
+    if (incoming.any { it.scaleTimeValid && it.source != ManualMeasurement.SOURCE }) {
+        for (row in original.rows) row.scaleIdentity()?.let { physical[it] = row }
+    }
     val keys = local.associateByTo(mutableMapOf()) { it.dedupKey }
+    if (family && target == OWNER) {
+        // Normalize only in the lookup. Never rewrite the migrated database key.
+        for (row in local) if (row.source == ManualMeasurement.SOURCE) {
+            keys.putIfAbsent(row.forMember(OWNER).dedupKey, row)
+        }
+    }
     val lookup by lazy(LazyThreadSafetyMode.NONE) { ReadingIndex(local) }
     val additions = mutableListOf<MeasurementEntity>()
     val conflicts = mutableListOf<String>()
@@ -116,16 +143,18 @@ internal fun planImport(
     incoming.forEachIndexed { index, raw ->
         val line = lines.getOrElse(index) { index + 1 }
         val row = if (family) MeasurementMapper.applyMetrics(raw.forMember(target), targetProfile) else raw
-        if (row.dedupKey in foreign) {
+        val identity = row.scaleIdentity()
+        val prior = identity?.let { physical[it] }
+        if (row.dedupKey in foreign || prior != null && prior.memberId != target) {
             conflicts += "第 $line 行 · 已存在同一来源记录，无法重复归属"
             return@forEachIndexed
         }
-        val hit = keys[row.dedupKey] ?: lookup.same(row)
+        val hit = keys[row.dedupKey] ?: prior ?: lookup.same(row)
         if (hit != null) {
             when {
                 hit.deletedAt != null && row.deletedAt == null ->
                     conflicts += conflictLine(line, row, "回收站已有", hit, formatter)
-                fieldsMatch(hit, row, compare) -> duplicates++
+                fieldsMatch(if (family && target == OWNER) hit.forMember(OWNER) else hit, row, compare) -> duplicates++
                 else -> conflicts += conflictLine(line, row, "字段不一致", hit, formatter)
             }
             return@forEachIndexed
@@ -138,6 +167,7 @@ internal fun planImport(
             val stored = row.copy(id = 0)
             additions += stored
             keys[stored.dedupKey] = stored
+            if (identity != null) physical[identity] = stored
             lookup.add(stored)
         }
     }
@@ -295,32 +325,42 @@ internal fun weightDistance(left: Double, right: Double): BigDecimal =
 
 internal fun MeasurementEntity.similarTo(other: MeasurementEntity): Boolean {
     val sameSource = originLabel() == other.originLabel() && deviceAddress == other.deviceAddress
-    val tolerance = if (sameSource) "0.005" else "0.051"
-    return abs(measuredAt - other.measuredAt) <= 120_000L && weightWithin(weightKg, other.weightKg, tolerance)
+    if (abs(measuredAt - other.measuredAt) > 120_000L) return false
+    val tolerance = if (sameSource) 0.005 else 0.051
+    return withinTolerance(weightKg, other.weightKg, tolerance)
 }
 
-// Walk backwards so each bucket contains only older candidates. Keep the first
-// match in DAO order, including the id tie-break when timestamps are equal.
-internal fun suspectedDuplicates(rows: List<MeasurementEntity>): List<Pair<MeasurementEntity, MeasurementEntity>> {
-    val buckets = HashMap<Int, MutableList<Int>>()
+internal fun withinTolerance(left: Double, right: Double, tolerance: Double): Boolean {
+    val distance = abs(left - right)
+    // Preserve decimal semantics exactly at the threshold.
+    if (abs(distance - tolerance) > 1e-10) return distance < tolerance
+    return weightWithin(left, right, tolerance.toString())
+}
+
+internal fun suspectedDuplicates(
+    rows: List<MeasurementEntity>,
+    checkpoint: () -> Unit = {},
+): List<Pair<MeasurementEntity, MeasurementEntity>> {
     val pairs = mutableListOf<Pair<MeasurementEntity, MeasurementEntity>>()
+    var index: WeightRangeIndex? = null
     for (i in rows.indices.reversed()) {
+        if (i % 256 == 0) checkpoint()
         val row = rows[i]
-        val bucket = (row.weightKg * 10).toInt()
-        var best = rows.size
-        for (key in bucket - 1..bucket + 1) {
-            val indices = buckets[key] ?: continue
-            for (position in indices.indices.reversed()) {
-                val j = indices[position]
-                if (j >= best || row.measuredAt - rows[j].measuredAt > 120000) break
-                if (row.similarTo(rows[j])) {
-                    best = j
-                    break
-                }
+        val through = minOf(rows.lastIndex, i + 8)
+        var best = -1
+        for (j in i + 1..through) {
+            if (row.measuredAt - rows[j].measuredAt > 120_000L) break
+            if (row.similarTo(rows[j])) {
+                best = j
+                break
             }
         }
-        if (best < rows.size) pairs.add(row to rows[best])
-        buckets.getOrPut(bucket) { mutableListOf() }.add(i)
+        if (best < 0 && through < rows.lastIndex && row.measuredAt - rows[through + 1].measuredAt <= 120_000L) {
+            // Sparse histories and immediate matches never need the secondary index.
+            val ranges = index ?: WeightRangeIndex(rows, checkpoint).also { index = it }
+            best = ranges.firstMatch(i)
+        }
+        if (best >= 0) pairs.add(row to rows[best])
     }
     pairs.reverse()
     return pairs

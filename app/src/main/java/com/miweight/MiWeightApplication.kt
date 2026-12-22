@@ -5,6 +5,7 @@ import com.miweight.ble.ScaleRepository
 import com.miweight.data.AppDatabase
 import com.miweight.data.ProfileStore
 import com.miweight.data.RECOVERY_BLOCKED_MESSAGE
+import com.miweight.data.CLEANUP_BLOCKED_MESSAGE
 import com.miweight.data.RestoreJournal
 import com.miweight.data.Snapshots
 import com.miweight.data.StartupPhase
@@ -102,8 +103,12 @@ class MiWeightApplication : Application() {
     }
 
     internal suspend fun enterRecoveryBlock() {
-        val names = withContext(Dispatchers.IO) { snapshots.list().map { it.name } }
-        startup.value = StartupPhase.Blocked(RECOVERY_BLOCKED_MESSAGE, names)
+        val blocked = withContext(Dispatchers.IO) {
+            val reason = if (journal.needsCleanup() && !journal.inspect().pending) CLEANUP_BLOCKED_MESSAGE
+                else RECOVERY_BLOCKED_MESSAGE
+            StartupPhase.Blocked(reason, snapshots.list().map { it.name })
+        }
+        startup.value = blocked
         updateWidget()
     }
 

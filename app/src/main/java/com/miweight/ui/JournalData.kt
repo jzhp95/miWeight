@@ -57,21 +57,36 @@ internal fun List<MeasurementEntity>.trend(
     part: DayPart? = null,
     now: Instant = Instant.now(),
     zone: ZoneId = ZoneId.systemDefault(),
+    checkpoint: () -> Unit = {},
 ): Trend {
     val nowMillis = now.toEpochMilli()
     val start = period.start(today, lastOrNull()?.measuredAt?.localDay(zone) ?: today)
-    val values = asSequence().map { it to it.measuredAt.localDay(zone) }
-        .takeWhile { it.second >= start }
-        .mapNotNull { (row, date) ->
-            if (row.deletedAt != null || row.measuredAt > nowMillis) return@mapNotNull null
-            val value = metric.read(row)?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            val slot = row.measuredAt.dayPart(zone)
-            if (date > today || (part != null && part != slot)) null else Reading(date, slot, value)
-        }.toList()
-    val points = values.distinctBy { it.date to it.part }.asReversed()
-    return Trend(
-        start, today, points, values.minOfOrNull { it.value }, values.maxOfOrNull { it.value },
-        if (values.isEmpty()) null else values.fold(BigDecimal.ZERO) { sum, row -> sum + row.value.toStatDecimal() }.statMean(values.size).toStatDouble(),
-        if (values.size < 2) null else (values.first().value.toStatDecimal() - values.last().value.toStatDecimal()).toStatDouble(),
-    )
+    val points = ArrayList<Reading>()
+    var sum = BigDecimal.ZERO
+    var count = 0
+    var low = Double.POSITIVE_INFINITY
+    var high = Double.NEGATIVE_INFINITY
+    var newest = 0.0
+    var oldest = 0.0
+    for ((index, row) in withIndex()) {
+        if (index % 256 == 0) checkpoint()
+        if (row.deletedAt != null || row.measuredAt > nowMillis) continue
+        val time = Instant.ofEpochMilli(row.measuredAt).atZone(zone)
+        val date = time.toLocalDate()
+        if (date < start) break
+        val slot = if (time.hour < 12) DayPart.Morning else DayPart.Evening
+        if (date > today || (part != null && part != slot)) continue
+        val value = metric.read(row)?.takeIf { it.isFinite() } ?: continue
+        val last = points.lastOrNull()
+        if (last?.date != date || last.part != slot) points.add(Reading(date, slot, value))
+        if (count++ == 0) newest = value
+        oldest = value
+        sum += value.toStatDecimal()
+        low = minOf(low, value)
+        high = maxOf(high, value)
+    }
+    points.reverse()
+    return Trend(start, today, points, low.takeIf { count > 0 }, high.takeIf { count > 0 },
+        if (count == 0) null else sum.statMean(count).toStatDouble(),
+        if (count < 2) null else (newest.toStatDecimal() - oldest.toStatDecimal()).toStatDouble())
 }

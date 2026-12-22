@@ -129,19 +129,27 @@ internal class Reminders(private val app: MiWeightApplication) {
         schedule(state.generation, nextOccurrence(plan, Instant.now(), ZoneId.systemDefault()))
     }
 
-    suspend fun receive(token: Long, due: Instant) = lock.withLock {
-        val state = store.read()
-        val now = Instant.now()
+    suspend fun receive(token: Long, due: Instant) {
+        // Never wait for storage with the reminder lock held. Restore takes
+        // the storage gate first, then invalidates this alarm generation.
+        val candidate = read()
+        if (candidate.generation != token || candidate.plan == null) return
         val zone = ZoneId.systemDefault()
-        deliverReminder(state, token, due, now, zone,
-            schedule = { schedule(token, it) },
-            recorded = { app.hasReading(todayWindow(Instant.now(), zone), state.memberId) },
-            mark = { store.write(state.copy(handled = it)) },
-            notify = {
-                if (permitted() && zone == ZoneId.systemDefault() &&
-                    now.atZone(zone).toLocalDate() == Instant.now().atZone(zone).toLocalDate()) post()
-            },
-        )
+        val window = todayWindow(Instant.now(), zone)
+        val recorded = app.hasReading(window, candidate.memberId)
+        lock.withLock {
+            val state = store.read()
+            val now = Instant.now()
+            deliverReminder(state, token, due, now, zone,
+                schedule = { schedule(token, it) },
+                recorded = { recorded.takeIf { now.atZone(zone).toLocalDate() == window.date } },
+                mark = { store.write(state.copy(handled = it)) },
+                notify = {
+                    if (permitted() && zone == ZoneId.systemDefault() &&
+                        now.atZone(zone).toLocalDate() == Instant.now().atZone(zone).toLocalDate()) post()
+                },
+            )
+        }
     }
 
     private fun post() {

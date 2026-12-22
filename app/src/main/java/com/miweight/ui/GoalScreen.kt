@@ -48,7 +48,7 @@ import com.miweight.data.formatCentiKg
 import com.miweight.data.formatEpochDay
 import com.miweight.data.reviewActionLabel
 import com.miweight.data.toCentiKg
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 import java.time.Instant
 import java.time.LocalDate
@@ -79,9 +79,9 @@ internal fun GoalScreen(
         when {
             !state.bound -> Text("正在读取目标…")
             state.original == null && state.latest == null -> {
-                Text(GOAL_EMPTY_HISTORY, fontSize = 16.sp, color = MiPalette.Ink)
+                Text(GOAL_EMPTY_HISTORY, fontSize = 16.sp, color = palette.Ink)
                 Spacer(Modifier.height(24.dp))
-                Button(onClick = onManual, Modifier.fillMaxWidth().height(48.dp)) { Text("去补录") }
+                Button(onClick = onManual, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("去补录") }
             }
             state.original != null && !editing -> GoalDetail(state, onEdit = {
                 vm.startEdit()
@@ -147,23 +147,23 @@ private fun GoalDetail(
         modifier = Modifier.fillMaxWidth().height(8.dp).semantics {
             contentDescription = progress?.barDescription ?: GOAL_NO_CURRENT
         },
-        color = MiPalette.Selected,
-        trackColor = MiPalette.Track,
+        color = palette.Selected,
+        trackColor = palette.Track,
     )
-    Text(progress?.label ?: GOAL_NO_CURRENT, Modifier.padding(top = 8.dp), fontSize = 16.sp, color = MiPalette.Ink)
-    Text("目标日期  ${formatEpochDay(goal.deadlineEpochDay)}", Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
-    progress?.deadlineHint?.let { Text(it, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Obese) }
-    state.operationError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = MiPalette.Obese) }
+    Text(progress?.label ?: GOAL_NO_CURRENT, Modifier.padding(top = 8.dp), fontSize = 16.sp, color = palette.Ink)
+    Text("目标日期  ${formatEpochDay(goal.deadlineEpochDay)}", Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Muted)
+    progress?.deadlineHint?.let { Text(it, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Obese) }
+    state.operationError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = palette.Obese) }
     if (state.needsReview) {
-        Text(state.fieldError.orEmpty(), Modifier.padding(top = 12.dp), fontSize = 14.sp, color = MiPalette.Obese)
+        Text(state.fieldError.orEmpty(), Modifier.padding(top = 12.dp), fontSize = 14.sp, color = palette.Obese)
         OutlinedButton(onClick = onAcknowledge, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(reviewActionLabel(state.latest?.weightKg?.toCentiKg()))
         }
     }
     Spacer(Modifier.height(24.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(onClick = onEdit, Modifier.weight(1f).height(48.dp)) { Text("编辑") }
-        OutlinedButton(onClick = onEnd, Modifier.weight(1f).height(48.dp)) { Text("结束") }
+        Button(onClick = onEdit, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("编辑") }
+        OutlinedButton(onClick = onEnd, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("结束") }
     }
 }
 
@@ -181,8 +181,8 @@ private fun GoalEditor(state: GoalUiState, vm: GoalViewModel, onPickDate: () -> 
     OutlinedButton(onClick = onPickDate, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp)) {
         Text("目标日期  $date")
     }
-    state.fieldError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = MiPalette.Obese) }
-    state.operationError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = MiPalette.Obese) }
+    state.fieldError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = palette.Obese) }
+    state.operationError?.let { Text(it, Modifier.padding(top = 12.dp), fontSize = 14.sp, color = palette.Obese) }
     if (state.goalChanged) {
         OutlinedButton(onClick = vm::cancelEdit, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("放弃草稿，载入最新目标")
@@ -196,7 +196,7 @@ private fun GoalEditor(state: GoalUiState, vm: GoalViewModel, onPickDate: () -> 
     Button(
         onClick = vm::save,
         enabled = state.canSave,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) { Text(if (state.saveState == GoalSaveState.Saving) "正在保存" else "保存") }
     if (state.original != null) {
         TextButton(onClick = onCancel, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("取消") }
@@ -206,9 +206,9 @@ private fun GoalEditor(state: GoalUiState, vm: GoalViewModel, onPickDate: () -> 
 @Composable
 private fun GoalLine(title: String, value: String) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, fontSize = 16.sp, color = MiPalette.Muted)
+        Text(title, fontSize = 16.sp, color = palette.Muted)
         Spacer(Modifier.weight(1f))
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MiPalette.Ink)
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.Ink)
     }
-    HorizontalDivider(color = MiPalette.Line)
+    HorizontalDivider(color = palette.Line)
 }

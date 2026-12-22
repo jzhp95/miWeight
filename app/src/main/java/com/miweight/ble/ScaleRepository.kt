@@ -110,7 +110,10 @@ class ScaleRepository internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val metricsLock = StorageGate()
     private val capacity = ArchiveCapacity()
-    private val restore = RestoreCoordinator(journal, ::writeAndVerify)
+    private val restore = RestoreCoordinator(journal, afterCommit = {
+        (app as com.miweight.MiWeightApplication).reminders.cancelFor(null)
+        changeSelection(OWNER)
+    }, writeAndVerify = ::writeAndVerify)
     private val main = Handler(Looper.getMainLooper())
     private data class Queued(val ticket: Long, val event: Event, val attempt: Long? = null)
     private val events = Channel<Queued>(Channel.UNLIMITED)
@@ -398,7 +401,7 @@ class ScaleRepository internal constructor(
             if (member.id == opened.id) changeSelection(OWNER)
             refreshWidget()
         }
-        // The receiver holds its own lock while querying Room, so release the storage gate first.
+        // Archive cancellation targets only the archived member's plan.
         if (member.archivedAt == null) (app as com.miweight.MiWeightApplication).reminders.cancelFor(member.id)
     }
 
@@ -527,10 +530,8 @@ class ScaleRepository internal constructor(
                     }
                 }
             }
-            changeSelection(OWNER)
             refreshWidget()
         }
-        if (replace) (app as com.miweight.MiWeightApplication).reminders.cancelFor(null)
     }
 
     internal suspend fun recoverStorage() = metricsLock.recover { required ->

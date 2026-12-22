@@ -45,7 +45,7 @@ import com.miweight.data.ManualMeasurement
 import com.miweight.data.RecordTag
 import com.miweight.data.allowsWeightEdit
 import com.miweight.data.RecordTags
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import java.time.ZoneId
 import java.time.Instant
 import java.time.LocalDate
@@ -140,7 +140,7 @@ fun ManualMeasurementScreen(
                 label = { Text("备注（可选）") }, enabled = canEdit, maxLines = 4,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("标签", color = MiPalette.Muted, fontSize = 13.sp)
+            Text("标签", color = palette.Muted, fontSize = 13.sp)
             RecordTag.entries.chunked(3).forEach { group ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { tag ->
@@ -151,7 +151,7 @@ fun ManualMeasurementScreen(
                         ) {
                             Text(
                                 tag.label,
-                                color = if (selected) MiPalette.Selected else MiPalette.Muted,
+                                color = if (selected) palette.Selected else palette.Muted,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                             )
                         }

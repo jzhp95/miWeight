@@ -23,23 +23,31 @@ internal data class HistoryQuery(
     fun reversed(): Boolean = from != null && to != null && from.isAfter(to)
 }
 
-internal fun List<MeasurementEntity>.filterHistory(query: HistoryQuery, zone: ZoneId): List<MeasurementEntity> {
+internal fun List<MeasurementEntity>.filterHistory(query: HistoryQuery, zone: ZoneId, checkpoint: () -> Unit = {}): List<MeasurementEntity> {
     require(!query.reversed()) { "日期范围无效" }
     val needle = query.keyword.trim()
-    return asSequence()
-        .filter { it.deletedAt == null }
-        .filter { row ->
+    val order = compareByDescending<MeasurementEntity> { it.measuredAt }.thenByDescending { it.id }
+    var sorted = true
+    val result = ArrayList<MeasurementEntity>()
+    for ((index, row) in withIndex()) {
+        if (index % 256 == 0) checkpoint()
+        if (row.deletedAt != null) continue
+        if (query.from != null || query.to != null) {
             val day = row.measuredAt.localDay(zone)
-            (query.from == null || !day.isBefore(query.from)) &&
-                (query.to == null || !day.isAfter(query.to)) &&
+            if (query.from != null && day < query.from || query.to != null && day > query.to) continue
+        }
+        if (
                 (query.part == null || row.measuredAt.dayPart(zone) == query.part) &&
                 (query.origin == null || row.recordOrigin() == query.origin) &&
                 (query.requiredMask == 0 || row.tagsMask and query.requiredMask == query.requiredMask) &&
                 (needle.isEmpty() || row.note.orEmpty().contains(needle, ignoreCase = true)) &&
-                (query.hasFat == null || (row.bodyFat != null) == query.hasFat)
+                (query.hasFat == null || (row.bodyFat != null) == query.hasFat)) {
+            if (sorted && result.isNotEmpty() && order.compare(result.last(), row) > 0) sorted = false
+            result.add(row)
         }
-        .sortedWith(compareByDescending<MeasurementEntity> { it.measuredAt }.thenByDescending { it.id })
-        .toList()
+    }
+    if (!sorted) result.sortWith(order)
+    return result
 }
 
 internal data class HistoryExport(

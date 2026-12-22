@@ -42,7 +42,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.ble.WeighPhase
 import com.miweight.protocol.BodyComposition
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.floatCard
 import kotlin.math.abs
 import kotlin.math.cos
@@ -91,15 +91,17 @@ fun WeighScreen(
     }
     if (current == null) return
     Column(
-        Modifier.fillMaxSize().background(MiPalette.Night).statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().background(palette.Night).statusBarsPadding().navigationBarsPadding()
             .padding(horizontal = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
-            IconButton(onClick = vm::dismissWeigh, modifier = Modifier.align(Alignment.CenterStart)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = vm::dismissWeigh) {
                 Icon(Icons.Outlined.Close, "关闭", tint = Color.White)
             }
-            Text(if (current.saveError != null) "未保存" else if (done) "称重完成" else "正在称重", color = Color.White, fontSize = 21.sp)
+            Text(if (current.saveError != null) "未保存" else if (done) "称重完成" else "正在称重", Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Color.White, fontSize = 21.sp)
+            Spacer(Modifier.width(48.dp))
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -131,7 +133,7 @@ fun WeighScreen(
                 }
                 if (!current.pendingAssignment && current.saveError == null && !profile.complete && current.impedance != null && current.metrics?.bodyFatPercent == null) {
                     Text("完善资料后计算体脂", Modifier.clickable(onClick = onOpenProfile).padding(14.dp),
-                        color = MiPalette.Mint)
+                        color = palette.Mint)
                 }
             }
         }
@@ -143,15 +145,15 @@ fun WeighScreen(
                 current.savedId?.let { id ->
                     Text("身体报告", Modifier.clickable { onOpenRecord(id) }.padding(14.dp), color = Color.White)
                 }
-                Box(Modifier.weight(1f).height(50.dp).clip(CircleShape).background(MiPalette.Mint)
+                Box(Modifier.weight(1f).heightIn(min = 50.dp).clip(CircleShape).background(palette.Mint)
                     .clickable { vm.dismissWeigh() }, contentAlignment = Alignment.Center) {
-                    Text("完成", color = MiPalette.Ink, fontWeight = FontWeight.Medium)
+                    Text("完成", color = palette.OnWarm, fontWeight = FontWeight.Medium)
                 }
             }
         } else {
             Row(Modifier.padding(bottom = 30.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Bluetooth, null, tint = MiPalette.Mint)
-                Text("正在接收体脂秤数据", color = MiPalette.Mint, fontSize = 14.sp)
+                Icon(Icons.Outlined.Bluetooth, null, tint = palette.Mint)
+                Text("正在接收体脂秤数据", color = palette.Mint, fontSize = 14.sp)
             }
         }
     }
@@ -167,23 +169,22 @@ private fun ReadingDial(weight: Double, moving: Boolean, settling: Boolean, modi
         )
     } else null
     Box(modifier, contentAlignment = Alignment.Center) {
+        val tones = palette
         Canvas(Modifier.fillMaxSize()) {
             val radius = size.minDimension * .44f
             listOf(.82f, 1f, 1.11f).forEach { scale ->
                 drawCircle(Color(0xFF538E78), radius * scale, style = Stroke(1.dp.toPx()))
             }
             val angle = (rotation?.value ?: 0f) - 40f
-            drawArc(MiPalette.Mint, angle - 44f, 44f, false,
+            drawArc(tones.Mint, angle - 44f, 44f, false,
                 Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
                 style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
             val radians = Math.toRadians(angle.toDouble())
-            drawCircle(MiPalette.Apricot, 6.dp.toPx(), center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * radius)
+            drawCircle(tones.Apricot, 6.dp.toPx(), center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * radius)
         }
-        Row {
-            Text(weight.digits(2), Modifier.alignByBaseline(), color = Color.White,
-                fontSize = if (moving) 56.sp else 38.sp, fontWeight = FontWeight.Light, letterSpacing = (-1.5).sp)
-            Text(" kg", Modifier.alignByBaseline(), color = Color.White, fontSize = 17.sp)
-        }
+        val large = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+        Text("${weight.digits(2)} kg", color = Color.White,
+            fontSize = if (large) 21.sp else if (moving) 40.sp else 32.sp, fontWeight = FontWeight.Light)
     }
 }
 
@@ -191,12 +192,8 @@ private fun ReadingDial(weight: Double, moving: Boolean, settling: Boolean, modi
 private fun DeltaLine(delta: Double, period: String) {
     val down = delta < -0.005
     val up = delta > 0.005
-    val color = if (down) MiPalette.Down else if (up) MiPalette.Over else MiPalette.Muted
-    val text = when {
-        down -> "比上次$period  −${abs(delta).digits(2)}"
-        up -> "比上次$period  +${delta.digits(2)}"
-        else -> "和上次${period}一样"
-    }
+    val color = if (down) palette.Mint else if (up) palette.Apricot else Color.White
+    val text = "比上次$period " + Metric.Weight.spoken(delta, true)
     Text(
         text,
         modifier = Modifier
@@ -212,15 +209,16 @@ private fun DeltaLine(delta: Double, period: String) {
 
 @Composable
 private fun ResultLines(metrics: BodyComposition) {
+    val tones = palette
     val rows = buildList {
-        add("BMI" to metrics.bmi.digits(1) to MiPalette.bandColor(metrics.bmi))
-        metrics.bodyFatPercent?.let { add("体脂" to "${it.digits(1)}%" to MiPalette.Obese) }
-        metrics.waterPercent?.let { add("水分" to "${it.digits(1)}%" to MiPalette.Thin) }
-        metrics.muscleKg?.let { add("肌肉" to "${it.digits(1)} 公斤" to MiPalette.Normal) }
-        metrics.boneKg?.let { add("骨量" to "${it.digits(2)} 公斤" to MiPalette.Over) }
-        metrics.visceralFat?.let { add("内脏脂肪" to it.digits(1) to MiPalette.Obese) }
-        metrics.bmrKcal?.let { add("基础代谢" to "${it.digits(0)} 千卡" to MiPalette.Thin) }
-        metrics.bodyType?.let { add("体型" to it to MiPalette.Normal) }
+        add("BMI" to metrics.bmi.digits(1) to tones.bandColor(metrics.bmi))
+        metrics.bodyFatPercent?.let { add("体脂" to "${it.digits(1)}%" to tones.Obese) }
+        metrics.waterPercent?.let { add("水分" to "${it.digits(1)}%" to tones.Thin) }
+        metrics.muscleKg?.let { add("肌肉" to "${it.digits(1)} 公斤" to tones.Normal) }
+        metrics.boneKg?.let { add("骨量" to "${it.digits(2)} 公斤" to tones.Over) }
+        metrics.visceralFat?.let { add("内脏脂肪" to it.digits(1) to tones.Obese) }
+        metrics.bmrKcal?.let { add("基础代谢" to "${it.digits(0)} 千卡" to tones.Thin) }
+        metrics.bodyType?.let { add("体型" to it to tones.Normal) }
     }
     Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         rows.forEach { (pair, dot) ->
@@ -242,10 +240,10 @@ private fun ResultLines(metrics: BodyComposition) {
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = 10.dp),
-                    color = MiPalette.Muted,
+                    color = Color.White.copy(alpha = .8f),
                     fontSize = 15.sp,
                 )
-                Text(value, color = MiPalette.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(value, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

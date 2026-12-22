@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.*
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -21,14 +21,14 @@ internal fun AssignmentScreen(onBack: () -> Unit, vm: FamilyViewModel = viewMode
         PageHeader("待确认", onBack)
         LazyColumn(contentPadding = PaddingValues(20.dp)) {
             item {
-                Text(if (rows.isEmpty()) "暂无待确认记录" else "点选记录查看建议。确认归属后才计入报告。", color = MiPalette.Muted)
+                Text(if (rows.isEmpty()) "暂无待确认记录" else "点选记录查看建议。确认归属后才计入报告。", color = palette.Muted)
             }
             items(rows, key = { it.id }) { row ->
                 Column(Modifier.fillMaxWidth().clickable { selected = row }.padding(vertical = 16.dp)) {
                     Text("${row.weightKg.digits(2)} kg", style = MaterialTheme.typography.titleLarge)
-                    Text("${row.measuredAt.asDateTime(true)} · ${row.originLabel()}", color = MiPalette.Muted)
+                    Text("${row.measuredAt.asDateTime(true)} · ${row.originLabel()}", color = palette.Muted)
                 }
-                HorizontalDivider(color = MiPalette.Line)
+                HorizontalDivider(color = palette.Line)
             }
         }
     }
@@ -65,7 +65,7 @@ internal fun AssignmentDialog(row: MeasurementEntity, dismiss: () -> Unit, done:
             item {
                 target?.let {
                     Text("$from → ${it.displayName}", style = MaterialTheme.typography.titleMedium)
-                    Text("保留原始读数、备注和标签。按新成员测量当天的资料重算，资料不足时清除旧估算。", color = MiPalette.Muted)
+                    Text("保留原始读数、备注和标签。按新成员测量当天的资料重算，资料不足时清除旧估算。", color = palette.Muted)
                 }
                 vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

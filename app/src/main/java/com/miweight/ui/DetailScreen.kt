@@ -37,7 +37,7 @@ import com.miweight.data.MeasurementEntity
 import com.miweight.data.RecordTags
 import com.miweight.data.unitLabel
 import com.miweight.protocol.Sex
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 
 @Composable
@@ -90,16 +90,16 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             }
             var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
             Text(item.measuredAt.asDateTime(true), Modifier.align(Alignment.CenterHorizontally),
-                fontSize = 14.sp, color = MiPalette.Muted)
-            item.note?.let { Text(it, Modifier.padding(top = 12.dp), color = MiPalette.Muted) }
+                fontSize = 14.sp, color = palette.Muted)
+            item.note?.let { Text(it, Modifier.padding(top = 12.dp), color = palette.Muted) }
             Text(
                 "标签  ${RecordTags.labels(item.tagsMask).joinToString("、").ifEmpty { "—" }}",
                 Modifier.padding(top = 8.dp),
-                color = MiPalette.Muted,
+                color = palette.Muted,
                 fontSize = 14.sp,
             )
             CompositionRing(item)
-            HorizontalDivider(color = MiPalette.Line)
+            HorizontalDivider(color = palette.Line)
             Text("身体指标", Modifier.padding(top = 16.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)
             ReportMetrics(item)
             TextButton(onClick = { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally)) {
@@ -115,7 +115,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
                     if (manual) item.measurementStatus() else item.source,
                     if (item.unit != "KG" && item.unit != "kg") "${item.weightNative.digits(2)} ${item.unitLabel()}" else null,
                 ).joinToString("  ·  "),
-                Modifier.padding(top = 12.dp), color = MiPalette.Muted, fontSize = 13.sp,
+                Modifier.padding(top = 12.dp), color = palette.Muted, fontSize = 13.sp,
             )
             if (!manual) {
                 Text(
@@ -155,7 +155,7 @@ fun DetailScreen(onBack: () -> Unit, vm: DetailViewModel = viewModel()) {
             Text(
                 "移入回收站",
                 modifier = Modifier
-                    .clickable { confirm = true }
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "确认移入回收站") { confirm = true }
                     .padding(vertical = 18.dp),
                 color = MaterialTheme.colorScheme.error,
                 fontSize = 15.sp,

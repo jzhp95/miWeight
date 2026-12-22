@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ fun MetricList(items: List<Pair<String, String>>, modifier: Modifier = Modifier)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {}
                     .padding(vertical = 15.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -65,7 +67,7 @@ fun MetricList(items: List<Pair<String, String>>, modifier: Modifier = Modifier)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
                 )
-                Text(value, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(if (value == "—") "暂无" else value, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
         }

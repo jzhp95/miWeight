@@ -34,7 +34,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.miweight.ble.*
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 import kotlinx.coroutines.delay
 
@@ -119,9 +119,9 @@ internal fun DeviceScreen(vm: MeasureViewModel, onBack: () -> Unit) {
             ) {
                 val selected = online ?: detail
                 if (selected != null) DeviceLabel(selected, now, preferred == address, online != null && ready)
-                Text(help, color = MiPalette.Muted, fontSize = 15.sp)
+                Text(help, color = palette.Muted, fontSize = 15.sp)
                 if (ready && (sync.running || scanning && devices.isEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
-                (error ?: choice.error)?.let { Text(it, color = MiPalette.Obese) }
+                (error ?: choice.error)?.let { Text(it, color = palette.Obese) }
                 if (ready && !choice.loaded) {
                     if (!choice.busy) Button(onClick = vm::loadChoice) { Text("重试读取") }
                 } else if (!ready || sync.running || selected != null || !status.listening || devices.isEmpty() && !scanning) {
@@ -160,7 +160,7 @@ internal fun DeviceScreen(vm: MeasureViewModel, onBack: () -> Unit) {
                     }
                     rows.forEach { device ->
                         val isTarget = device.address == target?.address
-                        HorizontalDivider(color = MiPalette.Line)
+                        HorizontalDivider(color = palette.Line)
                         Row(
                             Modifier.fillMaxWidth().clickable(enabled = !sync.running || isTarget) { detail = device }
                                 .padding(vertical = 12.dp),
@@ -168,7 +168,7 @@ internal fun DeviceScreen(vm: MeasureViewModel, onBack: () -> Unit) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 DeviceLabel(device, now, preferred == device.address, ready && device in devices)
-                                if (isTarget) result?.let { Text("本次 · ${it.phase.label}", color = MiPalette.Selected) }
+                                if (isTarget) result?.let { Text("本次 · ${it.phase.label}", color = palette.Selected) }
                             }
                             Icon(Icons.Outlined.ChevronRight, "设备详情")
                         }
@@ -180,10 +180,10 @@ internal fun DeviceScreen(vm: MeasureViewModel, onBack: () -> Unit) {
                             enabled = !sync.running && !choice.busy,
                             onClick = { vm.prefer(if (isPreferred) null else selected.address) },
                         ) { Text(if (isPreferred) "取消常用" else "设为常用秤") }
-                        Text("常用秤只保存在本机。取消常用会保留已有记录。", color = MiPalette.Muted, fontSize = 14.sp)
+                        Text("常用秤只保存在本机。取消常用会保留已有记录。", color = palette.Muted, fontSize = 14.sp)
                     }
-                    HorizontalDivider(color = MiPalette.Line)
-                    if (last == null) Text("本次打开应用后，这台秤还没有同步摘要。摘要仅保留最近一次，应用重启后清空。", color = MiPalette.Muted)
+                    HorizontalDivider(color = palette.Line)
+                    if (last == null) Text("本次打开应用后，这台秤还没有同步摘要。摘要仅保留最近一次，应用重启后清空。", color = palette.Muted)
                     else SyncResultPanel(last)
                 }
             }
@@ -198,7 +198,7 @@ private fun DeviceLabel(device: ScaleDevice, now: Long, preferred: Boolean, onli
     val name = device.name.takeUnless { normalAddress(it) != null } ?: "体脂秤"
     Text(if (preferred) "$name · 常用" else name, fontSize = 19.sp, fontWeight = FontWeight.Bold)
     val seen = if (online) "$age 秒前 · ${device.rssi} dBm" else "离线"
-    Text("尾号 $suffix · $seen", color = MiPalette.Muted, fontSize = 14.sp)
+    Text("尾号 $suffix · $seen", color = palette.Muted, fontSize = 14.sp)
 }
 
 @Composable
@@ -210,7 +210,7 @@ private fun SyncResultPanel(summary: SyncSummary) {
     Text(summary.phase.label, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     Text(summary.progress.summary(), lineHeight = 25.sp)
     if (summary.error != SyncError.None) {
-        Text("原因 · ${summary.error.label}。已写入的记录会保留，可重新同步。", color = MiPalette.Muted)
+        Text("原因 · ${summary.error.label}。已写入的记录会保留，可重新同步。", color = palette.Muted)
     }
     TextButton(onClick = {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -224,7 +224,7 @@ private fun SyncResultPanel(summary: SyncSummary) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(text)
-                    if (failed) Text("复制失败，请重试", color = MiPalette.Obese)
+                    if (failed) Text("复制失败，请重试", color = palette.Obese)
                 }
             },
             confirmButton = {

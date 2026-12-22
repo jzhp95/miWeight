@@ -49,7 +49,7 @@ import androidx.navigation.navArgument
 import com.miweight.MiWeightApplication
 import com.miweight.data.RECOVERY_CHECKING
 import com.miweight.data.StartupPhase
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 import java.time.LocalDate
 import java.time.Instant
@@ -119,7 +119,7 @@ private fun RecoveryWait() {
         Modifier.fillMaxSize().washBackground().padding(20.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(RECOVERY_CHECKING, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
+        Text(RECOVERY_CHECKING, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.Ink)
     }
 }
 
@@ -128,19 +128,19 @@ private fun RecoveryBlocked(reason: String, snapshots: List<String>, onRetry: ()
     Column(
         Modifier.fillMaxSize().washBackground().statusBarsPadding().navigationBarsPadding().padding(20.dp).verticalScroll(rememberScrollState()),
     ) {
-        Text("上次恢复未能完成", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MiPalette.Ink)
+        Text("上次恢复未能完成", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.Ink)
         Spacer(Modifier.height(12.dp))
-        Text(reason, fontSize = 16.sp, color = MiPalette.Ink)
+        Text(reason, fontSize = 16.sp, color = palette.Ink)
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onRetry, Modifier.fillMaxWidth().height(48.dp)) { Text("重试恢复原数据") }
+        Button(onClick = onRetry, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("重试恢复") }
         Spacer(Modifier.height(24.dp))
-        Text("可用快照（只读）", fontSize = 16.sp, color = MiPalette.Ink)
-        Text("保护解除前不会写入或清空这些文件。", fontSize = 13.sp, color = MiPalette.Muted)
+        Text("可用快照（只读）", fontSize = 16.sp, color = palette.Ink)
+        Text("保护解除前不会写入或清空这些文件。", fontSize = 13.sp, color = palette.Muted)
         if (snapshots.isEmpty()) {
-            Text("没有可用快照", Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
+            Text("没有可用快照", Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Muted)
         } else {
             snapshots.forEach { name ->
-                Text(name, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
+                Text(name, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Muted)
             }
         }
     }
@@ -336,11 +336,11 @@ private fun Journal(
                 }
             }
         }
-        HorizontalDivider(color = MiPalette.Line)
+        HorizontalDivider(color = palette.Line)
         Row(Modifier.fillMaxWidth().selectableGroup()) {
             Tab.entries.forEach { tab ->
                 val active = tab == selected
-                val color = if (active) MiPalette.Selected else MiPalette.Muted
+                val color = if (active) palette.Selected else palette.Muted
                 Column(
                     Modifier.weight(1f).selectable(active, role = Role.Tab) { selected = tab }
                         .padding(vertical = 7.dp),

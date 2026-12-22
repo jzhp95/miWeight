@@ -27,14 +27,15 @@ import com.miweight.data.MeasurementEntity
 import com.miweight.data.firstCurrent
 import com.miweight.data.progress
 import com.miweight.data.toCentiKg
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val todayFormat = DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA)
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -65,7 +66,13 @@ internal fun MeasureScreen(
     val previous = remember(history, zone, latest) {
         history.firstOrNull { it !== latest && it.measuredAt <= clock.toEpochMilli() && it.measuredAt.dayPart(zone) == part }
     }
-    val week = remember(history, today, clock, zone) { history.trend(Metric.Weight, Period.Week, today, now = clock, zone = zone) }
+    val summary by produceState<Pair<Trend, String?>?>(null, history, today, clock, zone) {
+        value = withContext(Dispatchers.Default) {
+            history.trend(Metric.Weight, Period.Week, today, now = clock, zone = zone) to
+                lastWeekLine(history, today, clock, zone)
+        }
+    }
+    val large = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
     val inset = Modifier.padding(horizontal = 24.dp)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -75,8 +82,8 @@ internal fun MeasureScreen(
         }
         val members by vm.members.collectAsState(initial = emptyList())
         val pending by vm.pendingCount.collectAsState(initial = 0)
-        Row(inset.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(today.format(todayFormat), Modifier.weight(1f), fontSize = 14.sp, color = MiPalette.Muted)
+        FlowRow(inset.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(today.format(todayFormat), Modifier.padding(vertical = 12.dp), fontSize = 14.sp, color = palette.Muted)
             TextButton(onMembers, Modifier.widthIn(max = 120.dp)) {
                 Text(members.find { it.id == vm.currentMemberId }?.displayName ?: "成员", maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -89,27 +96,23 @@ internal fun MeasureScreen(
             else -> "晚上好"
         }
         Text(greeting, inset.padding(top = 4.dp), fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
-        Row(
-            Modifier.clickable(enabled = latest != null) { latest?.let { onRecord(it.id) } }.then(inset),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(latest?.weightKg?.digits(2) ?: "—", Modifier.alignByBaseline(), fontSize = 72.sp,
-                fontWeight = FontWeight.Light, letterSpacing = (-3).sp)
-            Text("kg", Modifier.alignByBaseline().padding(start = 8.dp), fontSize = 23.sp)
-        }
+        Text(latest?.let { "${it.weightKg.digits(2)} kg" } ?: "暂无体重",
+            inset.clickable(enabled = latest != null) { latest?.let { onRecord(it.id) } }
+                .semantics { contentDescription = Metric.Weight.spoken(latest?.weightKg) },
+            fontSize = if (large) 32.sp else 48.sp, lineHeight = if (large) 38.sp else 56.sp,
+            fontWeight = FontWeight.Light, letterSpacing = (-1).sp)
         if (latest == null) {
-            Text("站上体脂秤，或点 ＋ 补录体重", inset, color = MiPalette.Muted)
+            Text("站上体脂秤，或点 ＋ 补录体重", inset, color = palette.Muted)
         } else {
             if (latest.measuredAt.localDay() != today) {
-                Text("上次称重  ${latest.measuredAt.asDateTime()}", inset, color = MiPalette.Muted, fontSize = 13.sp)
+                Text("上次称重  ${latest.measuredAt.asDateTime()}", inset, color = palette.Muted, fontSize = 13.sp)
             }
             if (previous != null && part != null) {
                 val delta = latest.weightKg - previous.weightKg
-                Row(inset, verticalAlignment = Alignment.CenterVertically) {
-                    val direction = if (delta < 0) "↓" else "↑"
-                    Text(if (abs(delta) < 0.005) "持平" else "$direction ${abs(delta).digits(2)} kg",
-                        color = MiPalette.Selected, fontWeight = FontWeight.Medium, fontSize = 18.sp)
-                    Text("较上次${part.label}", Modifier.padding(start = 12.dp), color = MiPalette.Muted, fontSize = 14.sp)
+                FlowRow(inset) {
+                    Text(Metric.Weight.spoken(delta, true).removePrefix("体重"),
+                        color = palette.Selected, fontWeight = FontWeight.Medium, fontSize = 18.sp)
+                    Text("较上次${part.label}", Modifier.padding(start = 12.dp), color = palette.Muted, fontSize = 14.sp)
                 }
             }
         }
@@ -120,19 +123,26 @@ internal fun MeasureScreen(
                 Modifier.clickable { onGoal() }.then(inset).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(progress.label, color = MiPalette.Selected, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                Text(progress.label, color = palette.Selected, fontWeight = FontWeight.Medium, fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
-                Icon(Icons.Outlined.ChevronRight, "查看体重目标", tint = MiPalette.Muted)
+                Icon(Icons.Outlined.ChevronRight, "查看体重目标", tint = palette.Muted)
             }
         }
-        Landscape(week, onTrends)
-        Row(inset.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(week.start.format(dayFormat), fontSize = 13.sp)
-            Text(week.end.format(dayFormat), fontSize = 13.sp)
+        summary?.first?.let { week ->
+            Landscape(week, onTrends)
+            Row(inset.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(week.start.format(dayFormat), fontSize = 13.sp)
+                Text(week.end.format(dayFormat), fontSize = 13.sp)
+            }
+            if (week.points.isNotEmpty()) {
+                var details by remember { mutableStateOf(false) }
+                TextButton({ details = !details }, inset) { Text(if (details) "收起明细" else "近七天文字明细") }
+                if (details) week.points.asReversed().forEach {
+                    Text(it.date.asBirthday() + " " + it.part.label + Metric.Weight.spoken(it.value), inset)
+                }
+            }
         }
-        val weekLine = remember(history, today, clock, zone) {
-            lastWeekLine(history, today, clock, zone)
-        }
+        val weekLine = summary?.second
         if (weekLine != null) {
             Row(
                 Modifier.clickable { onReport(ReportPeriod.Week, previousWeekStart(today)) }
@@ -140,14 +150,14 @@ internal fun MeasureScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(weekLine, Modifier.weight(1f), fontSize = 16.sp)
-                Icon(Icons.Outlined.ChevronRight, "查看周报", tint = MiPalette.Muted)
+                Icon(Icons.Outlined.ChevronRight, "查看周报", tint = palette.Muted)
             }
         }
         Row(Modifier.padding(start = 24.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("今日称重", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
             IconButton(onClick = onManual) {
-                Icon(Icons.Outlined.Add, "手动补录", Modifier.size(29.dp).background(MiPalette.Selected, CircleShape)
-                    .padding(3.dp), tint = Color.White)
+                Icon(Icons.Outlined.Add, "手动补录", Modifier.size(29.dp).background(palette.Selected, CircleShape)
+                    .padding(3.dp), tint = palette.OnSelected)
             }
         }
         Column(inset) {
@@ -164,14 +174,14 @@ internal fun MeasureScreen(
                 }, verticalAlignment = Alignment.CenterVertically) {
                     val morning = slot == DayPart.Morning
                     Icon(if (morning) Icons.Outlined.WbSunny else Icons.Outlined.DarkMode, null,
-                        Modifier.size(23.dp), tint = if (morning) Color(0xFFDC7814) else MiPalette.Ink)
+                        Modifier.size(23.dp), tint = if (morning) palette.Over else palette.Ink)
                     Text(slot.label, Modifier.padding(horizontal = 10.dp))
                     val time = row?.let { Instant.ofEpochMilli(it.measuredAt).atZone(ZoneId.systemDefault()).format(clockFormat) }
-                    Text(time.orEmpty(), Modifier.weight(1f), color = MiPalette.Muted, fontSize = 14.sp)
+                    Text(time.orEmpty(), Modifier.weight(1f), color = palette.Muted, fontSize = 14.sp)
                     Text(row?.let { "${it.weightKg.digits(2)} kg" } ?: "待记录",
-                        color = if (row == null) MiPalette.Muted else MiPalette.Ink, fontWeight = FontWeight.Medium)
+                        color = if (row == null) palette.Muted else palette.Ink, fontWeight = FontWeight.Medium)
                 }
-                HorizontalDivider(color = MiPalette.Line)
+                HorizontalDivider(color = palette.Line)
             }
             if (latest != null) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onRecord(latest.id) },
@@ -180,7 +190,7 @@ internal fun MeasureScreen(
                     Icon(Icons.Outlined.ChevronRight, "身体报告")
                 }
                 val bmi = latest.bmi ?: profile.heightCm?.let { latest.weightKg / (it * it / 10000) }
-                Row(Modifier.fillMaxWidth().clickable { onRecord(latest.id) }, horizontalArrangement = Arrangement.SpaceBetween) {
+                FlowRow(Modifier.fillMaxWidth().clickable { onRecord(latest.id) }, horizontalArrangement = Arrangement.SpaceBetween) {
                     SummaryValue("体脂率", latest.bodyFat?.let { "${it.digits(1)}%" })
                     SummaryValue("肌肉量", latest.muscleKg?.let { "${it.digits(2)} kg" })
                     SummaryValue("BMI", bmi?.digits(1))
@@ -196,33 +206,36 @@ internal fun MeasureScreen(
 @Composable
 internal fun SummaryValue(title: String, value: String?) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, fontSize = 13.sp, color = MiPalette.Muted)
-        Text(value ?: "—", Modifier.padding(top = 4.dp), fontSize = 19.sp, fontWeight = FontWeight.Medium)
+        Text(title, fontSize = 13.sp, color = palette.Muted)
+        Text(value ?: "暂无", Modifier.padding(top = 4.dp), fontSize = 19.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun Landscape(week: Trend, onTrends: () -> Unit) {
+    val tones = palette
     Canvas(Modifier.fillMaxWidth().height(148.dp)
-        .semantics { contentDescription = "近七天体重曲线，${week.points.size} 个数据点" }
+        .semantics { contentDescription = "近七天体重曲线，" + week.points.joinToString("，") {
+            it.date.asBirthday() + it.part.label + Metric.Weight.spoken(it.value)
+        }.ifEmpty { "暂无" } }
         .clickable(onClickLabel = "查看身体趋势", onClick = onTrends)) {
         val w = size.width
         val h = size.height
-        drawCircle(MiPalette.Apricot, h * .24f, Offset(w * .8f, h * .31f))
+        drawCircle(tones.Apricot, h * .24f, Offset(w * .8f, h * .31f))
         drawPath(Path().apply {
             moveTo(0f, h * .72f)
             cubicTo(w * .37f, h * .66f, w * .65f, h * .13f, w, h * .29f)
             lineTo(w, h)
             lineTo(0f, h)
             close()
-        }, Color(0xFFD9E8D9))
+        }, tones.Hill)
         drawPath(Path().apply {
             moveTo(0f, h * .52f)
             cubicTo(w * .32f, h * .29f, w * .59f, h * .92f, w, h * .81f)
             lineTo(w, h)
             lineTo(0f, h)
             close()
-        }, Color(0xFFB7D6BF))
+        }, tones.Ridge)
         val low = week.low ?: return@Canvas
         val high = week.high ?: return@Canvas
         val span = (high - low).coerceAtLeast(0.6)
@@ -232,11 +245,11 @@ private fun Landscape(week: Trend, onTrends: () -> Unit) {
             val y = .5f - ((point.value - (high + low) / 2) / span).toFloat() * .48f
             Offset(w * (.04f + x * .92f), y * h)
         }
-        points.zipWithNext { a, b -> drawLine(MiPalette.Selected, a, b, 2.5.dp.toPx()) }
+        points.zipWithNext { a, b -> drawLine(tones.Selected, a, b, 2.5.dp.toPx()) }
         points.forEachIndexed { index, point ->
             val last = index == points.lastIndex
-            drawCircle(if (last) MiPalette.Page else MiPalette.Selected, if (last) 7.dp.toPx() else 5.dp.toPx(), point)
-            drawCircle(if (last) MiPalette.Apricot else MiPalette.Page, if (last) 5.dp.toPx() else 3.dp.toPx(), point)
+            drawCircle(if (last) tones.Page else tones.Selected, if (last) 7.dp.toPx() else 5.dp.toPx(), point)
+            drawCircle(if (last) tones.Apricot else tones.Page, if (last) 5.dp.toPx() else 3.dp.toPx(), point)
         }
     }
 }
@@ -267,7 +280,7 @@ internal fun ScaleButton(vm: MeasureViewModel, onDevices: () -> Unit, showLabel:
             TextButton(onClick = onDevices) { Text("请选择秤") }
         }
         IconButton(onClick = onDevices) {
-            Icon(icon, "我的体脂秤，$hint", tint = if (status.listening) MiPalette.Selected else MiPalette.Ink)
+            Icon(icon, "我的体脂秤，$hint", tint = if (status.listening) palette.Selected else palette.Ink)
         }
     }
 }

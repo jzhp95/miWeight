@@ -31,6 +31,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,7 +101,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         val requestZone = zone
         if (next.keyword.isNotEmpty()) delay(HISTORY_QUERY_DEBOUNCE_MS)
         repository.history.mapLatest { rows ->
-            val filtered = withContext(Dispatchers.Default) { rows.filterHistory(next, requestZone) }
+            val filtered = withContext(Dispatchers.Default) { rows.filterHistory(next, requestZone) { ensureActive() } }
             if (gate.publish(token, filtered)) filtered else gate.rows
         }.catch { error ->
             if (error is CancellationException) throw error

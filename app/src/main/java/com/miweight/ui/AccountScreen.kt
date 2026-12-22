@@ -19,7 +19,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.firstCurrent
 import com.miweight.data.progress
 import com.miweight.data.toCentiKg
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 
 @Composable
 internal fun AccountScreen(
@@ -56,9 +56,9 @@ internal fun AccountScreen(
         MenuLine(Icons.Outlined.Folder, "数据管理", "备份与回收站", onSettings)
         MenuLine(Icons.Outlined.Notifications, "称重提醒", "", onReminders)
         MenuLine(Icons.Outlined.Lock, "数据与隐私", "", onPrivacy)
-        exportVm.message?.let { Text(it, color = MiPalette.Obese) }
+        exportVm.message?.let { Text(it, color = palette.Obese) }
         ExportConsentDialog(exportVm)
-        Text("轻衡  $version", Modifier.padding(top = 36.dp).align(Alignment.CenterHorizontally), color = MiPalette.Muted)
+        Text("轻衡  $version", Modifier.padding(top = 36.dp).align(Alignment.CenterHorizontally), color = palette.Muted)
     }
 }
 
@@ -66,11 +66,12 @@ internal fun AccountScreen(
 internal fun MenuLine(icon: ImageVector, title: String, note: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 19.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = MiPalette.Selected)
-        Text(title, Modifier.padding(horizontal = 12.dp), fontSize = 17.sp)
-        Spacer(Modifier.weight(1f))
-        Text(note, color = MiPalette.Muted, fontSize = 14.sp, maxLines = 1)
-        Icon(Icons.Outlined.ChevronRight, null, tint = MiPalette.Muted)
+        Icon(icon, null, tint = palette.Selected)
+        FlowRow(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, fontSize = 17.sp)
+            if (note.isNotEmpty()) Text(note, color = palette.Muted, fontSize = 14.sp)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = palette.Muted)
     }
-    HorizontalDivider(color = MiPalette.Line)
+    HorizontalDivider(color = palette.Line)
 }

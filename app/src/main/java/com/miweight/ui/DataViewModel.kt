@@ -12,7 +12,7 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
@@ -28,7 +28,11 @@ class DataViewModel(app: Application) : AndroidViewModel(app) {
     internal val members = repo.members
     internal val currentId = opened.id
     private suspend fun archive() = repo.archive(opened)
-    val pairs = repo.history.map { suspectedDuplicates(it) }.flowOn(Dispatchers.Default)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val pairs = repo.history.mapLatest { rows ->
+        val job = currentCoroutineContext()
+        suspectedDuplicates(rows) { job.ensureActive() }
+    }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val trash = repo.trash.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var busy by mutableStateOf(false)

@@ -30,7 +30,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.MiWeightApplication
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 import java.time.ZoneId
 import com.miweight.data.MeasurementEntity
@@ -102,7 +102,7 @@ internal fun CompareScreen(onBack: () -> Unit, vm: CompareViewModel = viewModel(
         Text(
             "${shown.earlier.measuredAt.asDateTime()}  →  ${shown.later.measuredAt.asDateTime()}",
             Modifier.padding(top = 8.dp),
-            color = MiPalette.Muted,
+            color = palette.Muted,
             fontSize = 14.sp,
         )
         shown.lines.forEach { line ->
@@ -113,7 +113,7 @@ internal fun CompareScreen(onBack: () -> Unit, vm: CompareViewModel = viewModel(
                     Text(line.later, Modifier.weight(1f), fontSize = 16.sp)
                     Text(line.delta, Modifier.weight(1.2f), fontSize = 16.sp)
                 }
-                HorizontalDivider(Modifier.padding(top = 12.dp), color = MiPalette.Line)
+                HorizontalDivider(Modifier.padding(top = 12.dp), color = palette.Line)
             }
         }
         TextButton(

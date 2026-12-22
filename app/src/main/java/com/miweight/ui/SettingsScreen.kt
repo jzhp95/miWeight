@@ -31,7 +31,7 @@ import com.miweight.data.profile
 import com.miweight.data.label
 import com.miweight.data.originLabel
 import com.miweight.data.MeasurementEntity
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import java.time.LocalDate
 
 @Composable
@@ -97,7 +97,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         PageHeader(if (showBin) "回收站" else if (compare) "检查重复记录" else "数据管理", ::back)
         if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        vm.message?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MiPalette.Selected) }
+        vm.message?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = palette.Selected) }
         if (compare) {
             val pairs by vm.pairs.collectAsState()
             LazyColumn(Modifier.padding(horizontal = 20.dp)) {
@@ -113,7 +113,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                             TextButton(enabled = !vm.busy, onClick = { candidate = row }) { Text("移入回收站") }
                         }
                     }
-                    HorizontalDivider(color = MiPalette.Line)
+                    HorizontalDivider(color = palette.Line)
                 }
             }
         } else LazyColumn(Modifier.padding(horizontal = 20.dp)) {
@@ -127,10 +127,10 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
                         }
                         TextButton(onClick = { vm.restore(row) }, enabled = !vm.busy) { Text("恢复") }
                         TextButton(onClick = { purge = row }, enabled = !vm.busy) {
-                            Text("永久删除", color = MiPalette.Obese)
+                            Text("永久删除", color = palette.Obese)
                         }
                     }
-                    HorizontalDivider(color = MiPalette.Line)
+                    HorizontalDivider(color = palette.Line)
                 }
             } else {
                 item {
@@ -190,7 +190,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
             onDismissRequest = { purge = null },
             title = { Text("永久删除该记录？") },
             text = { Text("${row.measuredAt.asDateTime()}，${row.weightKg.digits(2)} kg。删除后无法从回收站恢复。") },
-            confirmButton = { TextButton(onClick = { purge = null; vm.purge(row) }) { Text("永久删除", color = MiPalette.Obese) } },
+            confirmButton = { TextButton(onClick = { purge = null; vm.purge(row) }) { Text("永久删除", color = palette.Obese) } },
             dismissButton = { TextButton(onClick = { purge = null }) { Text("取消") } },
         )
     }
@@ -198,7 +198,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: DataViewModel = viewModel()) {
 
 @Composable
 private fun Hint(text: String) {
-    Text(text, Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = MiPalette.Muted)
+    Text(text, Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = palette.Muted)
 }
 
 @Composable
@@ -252,11 +252,11 @@ private fun ImportDialog(plan: ImportPlan, encrypted: Boolean, busy: Boolean, di
                         }
                         if (backup != null) {
                             TextButton(onClick = { overwrite = true }, enabled = !busy) {
-                                Text("完整恢复并覆盖本机数据…", color = MiPalette.Obese)
+                                Text("完整恢复并覆盖本机数据…", color = palette.Obese)
                             }
                         }
                     }
-                    items(plan.errors) { Text(it, color = MiPalette.Obese, fontSize = 13.sp) }
+                    items(plan.errors) { Text(it, color = palette.Obese, fontSize = 13.sp) }
                     items(plan.conflicts) { Hint(it) }
                     items(plan.additions) {
                         Text("＋ ${it.measuredAt.asDateTime()}  ${it.weightKg.digits(2)} kg" +

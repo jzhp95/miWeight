@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 
 internal val privacyCopy = linkedMapOf(
     "本机数据" to "身体资料、体重目标、称重记录、备注和标签保存在应用内。蓝牙秤可提供设备标识、阻抗和原始测量数据。手动补录和 CSV 导入也会写入本机。家庭成员仅用于分组，使用本机的人都能切换和查看。",
@@ -27,9 +27,9 @@ internal fun PrivacyScreen(onBack: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             privacyCopy.forEach { (title, content) ->
                 Text(title, Modifier.padding(top = 20.dp), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(content, Modifier.padding(top = 8.dp, bottom = 20.dp), color = MiPalette.Muted,
+                Text(content, Modifier.padding(top = 8.dp, bottom = 20.dp), color = palette.Muted,
                     fontSize = 16.sp, lineHeight = 25.sp)
-                HorizontalDivider(color = MiPalette.Line)
+                HorizontalDivider(color = palette.Line)
             }
         }
     }

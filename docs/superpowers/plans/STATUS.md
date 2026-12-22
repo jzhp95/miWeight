@@ -29,9 +29,9 @@
 | V280-2 | 隔离与切换 | MemberScopeTest | 待验证 | 4 项通过。成员流、导出校验、提醒及目标草稿。切换首帧、通知与桌面待测。 |
 | V280-3 | 待确认与重分配 | AssignmentPolicyTest | 待验证 | 2 项通过。样本数、时间窗、边界、冲突、重复确认及清除旧估算。真实秤待测。 |
 | V280-4 | 家庭备份 | FamilyArchiveTest | 待验证 | 5 项通过。明文及口令往返、非法归属、限定合并、CSV、日志恢复。实际写库待测。 |
-| V290-1 | 深色与阅读 | AccessibleSummaryTest | 未实施 | — |
-| V290-2 | 长历史性能 | LargeHistoryTest | 未实施 | — |
-| V290-3 | 版本回归与发布说明 | ArchiveCompatibilityTest | 未实施 | — |
+| V290-1 | 深色与阅读 | AccessibleSummaryTest | 待验证 | 2 项读数与方向测试通过，6 种预览配置已编译，读屏和实机布局待测。 |
+| V290-2 | 长历史性能 | LargeHistoryTest | 待验证 | 5 项通过，含 5 万行、查重、取消和抽样。[原始测量](review-2.9.0/PERFORMANCE.md)，真机待测。 |
+| V290-3 | 版本回归与发布说明 | ArchiveCompatibilityTest | 待验证 | 3 项旧格式和损坏文件测试通过。[候选说明](review-2.9.0/RELEASE.md)，升级实测待验证。 |
 
 ## 2.1.1 首轮实施自测（修复前）
 
@@ -250,3 +250,29 @@ ui/AccountScreen.kt、ui/Root.kt、ui/PrivacyScreen.kt 增加「我的 → 数�
 - G07、G11 导出范围、隐私文案和提醒绑定有单测。待验证两处导出入口、系统分享、桌面刷新、归档后闹钟取消和真实通知。建议使用不同成员的合成备注及标签核对。
 - G09 arm64、Temurin 21.0.13，已有历史筛选测试 0、1、500、50000 行中位耗时为 0.0017、0.0048、0.75、8.47 ms。未测家庭备份、建议查询在手机上的峰值内存及耗时。
 - 候选包不代表发布验收。回退前须保留升级前旧版备份和新增数据，不能让旧程序直接打开 Room 5。下一版接续 2.9.0 深色与阅读、长历史性能、回归与发布说明。
+
+## 2.9.0 可访问性、性能与交付收口 · 2026-12-22
+
+从 main 的 e471899 实施 V290-1～3。版本 2.9.0 / 13，未安装、提交、推送或发布。未操作手机数据。详见[候选说明](review-2.9.0/RELEASE.md)与[性能测量](review-2.9.0/PERFORMANCE.md)。
+
+- 深色和阅读改动在 ui/theme/Theme.kt、res/values-night、ui/ChartData.kt、TrendsScreen、MeasureScreen、WeighScreen、HistoryScreen、CompositionRing、Components、DetailScreen、ReportScreen 和各页面配色。ui/ReadingPreviews.kt 使用合成示例。
+- 长历史优化涉及 ui/JournalData、HistoryQuery、ViewModels、DataViewModel、TrendsScreen 和 data/ImportPlan。初次新增测试因缺少 spoken、sampledReadings、dailyPlot 而预期编译失败。修复后定向 10 项通过。
+- app/build.gradle.kts 递增版本，AccountScreen 从包信息读取。Manifest、Room 和归档格式沿用原有实现。全量 JUnit XML 315 项，0 失败、0 错误、0 跳过。Lint 0 错误、10 条原有警告，逐条对照无新增。两条命令均退出 0，git diff --check 通过。
+
+```sh
+./gradlew --offline :app:testDebugUnitTest --tests com.miweight.ui.LargeHistoryTest --tests com.miweight.ui.AccessibleSummaryTest --tests com.miweight.data.ArchiveCompatibilityTest
+./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+报告位于 app/build/test-results/testDebugUnitTest/ 和 app/build/reports/lint-results-debug.txt。本轮规划止于 2.9.0，下一步为补齐下列设备和交互验证。
+
+## 2.9.1 代码审查修复 · 2026-12-22
+
+工作区承接尚未提交的 2.9.0，versionCode 14。Room 5、备份 v4、权限和调试签名沿用原有方案。没有更改手机或历史数据。
+
+- 旧备份合并按设备、秤上时间、原始重量和单位核查物理记录。阻抗不同也能识别同一次称重，跨成员、待确认和回收站命中均拒绝新增。主人旧手动及 CSV 键只在比较时统一前缀，保留原记录和备注差异。复现脚本从新增 1 条变为冲突 1 条、新增 0 条。
+- 完整恢复在提交前记录待清理状态。若仍有回滚标记则恢复原数据，否则只补做提醒清理、返回主人。清理失败阻断使用，重试无需再次换库。提醒查询释放提醒锁后再等待存储，投递时复核代次。
+- 疑似重复列表保留最近 8 条快速匹配，密集数据按重量范围索引查询。高精度样本为同秒 5 万行、10 组相邻重量分别加极小偏移。同一 JVM 复现脚本两次独立运行的查重单次耗时分别为修复前 17046.68 ms、修复后 48.35 ms，均得到 49990 对。全量测试中该样本耗时 64.61 ms。属于合成压力场景，未在手机上测量。
+- 趋势定时刷新保留原图表、日历和明细，按日期与早晚时段恢复选中点。变更指标、区间或筛选仍重新计算。
+- Review291Test 新增 7 项，TrendRefreshTest 新增 1 项。已覆盖日志故障注入、旧键、物理记录、两类重量阈值与时间边界、密集输入和焦点定位。未进行实际 Room 写入、中途杀进程、系统通知、真秤及趋势跨分钟界面验证。
+- ./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug 退出 0。323 项通过，无失败、错误或跳过。Lint 0 错误、9 条警告，依赖版本提示与上次有变化。git diff --check 通过。aapt 与 apksigner 确认 com.miweight 2.9.1 / 14，证书摘要与 2.9.0 相同，APK SHA-256 为 f491e46ec976bd54f540f499307cabc34c9b16151a851db824c41658f43ae9e3。

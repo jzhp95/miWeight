@@ -25,7 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.MiWeightApplication
 import com.miweight.data.ReminderSchedule
 import com.miweight.data.nextOccurrence
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.washBackground
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -135,13 +135,13 @@ internal fun ReminderScreen(onBack: () -> Unit, vm: ReminderViewModel = viewMode
                 else TextButton(onClick = vm::load) { Text("读取失败，点此重试") }
                 return@Column
             }
-            if (vm.otherPlan) Text("本机已有其他成员的提醒。保存后将替换为当前成员的提醒。", color = MiPalette.Obese)
+            if (vm.otherPlan) Text("本机已有其他成员的提醒。保存后将替换为当前成员的提醒。", color = palette.Obese)
             Text("提醒时间", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             TextButton(onClick = { editing = true }, enabled = !vm.busy) {
-                Text(vm.time.toString(), fontSize = 38.sp, color = MiPalette.Selected)
-                Text("   修改", color = MiPalette.Muted)
+                Text(vm.time.toString(), fontSize = 38.sp, color = palette.Selected)
+                Text("   修改", color = palette.Muted)
             }
-            HorizontalDivider(color = MiPalette.Line)
+            HorizontalDivider(color = palette.Line)
             Text("每周重复", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DayOfWeek.entries.forEach { day ->
@@ -150,11 +150,11 @@ internal fun ReminderScreen(onBack: () -> Unit, vm: ReminderViewModel = viewMode
                         modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
-            if (vm.days.isEmpty()) Text("请至少选择一天", color = MiPalette.Muted)
+            if (vm.days.isEmpty()) Text("请至少选择一天", color = palette.Muted)
             Text("按手机本地时间提醒，系统可能延迟。当天已有记录时会跳过。此计划仅保存在本机。",
-                color = MiPalette.Muted, fontSize = 14.sp)
+                color = palette.Muted, fontSize = 14.sp)
             if (vm.denied) {
-                Text("通知未获允许，提醒未生效。请在系统设置中允许通知，返回后再次保存。", color = MiPalette.Obese)
+                Text("通知未获允许，提醒未生效。请在系统设置中允许通知，返回后再次保存。", color = palette.Obese)
                 TextButton(onClick = {
                     try {
                         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -166,7 +166,7 @@ internal fun ReminderScreen(onBack: () -> Unit, vm: ReminderViewModel = viewMode
                 val zone = ZoneId.systemDefault()
                 val next = nextOccurrence(saved, Instant.now(), zone).atZone(zone)
                 Text("已保存计划的下次提醒 · " + next.format(DateTimeFormatter.ofPattern("M月d日 HH:mm")),
-                    color = MiPalette.Selected)
+                    color = palette.Selected)
             }
             vm.message?.let { Text(it) }
             Button(onClick = {
@@ -178,7 +178,7 @@ internal fun ReminderScreen(onBack: () -> Unit, vm: ReminderViewModel = viewMode
                 Text(if (vm.busy) "正在处理…" else "保存提醒")
             }
             if (saved != null) TextButton(onClick = { deleting = true }, enabled = !vm.busy) {
-                Text("删除提醒", color = MiPalette.Obese)
+                Text("删除提醒", color = palette.Obese)
             }
         }
     }

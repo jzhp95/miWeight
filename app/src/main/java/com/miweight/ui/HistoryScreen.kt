@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.miweight.data.CsvScope
 import com.miweight.data.MeasurementEntity
 import com.miweight.data.describeExport
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import com.miweight.ui.theme.floatCard
 import com.miweight.ui.theme.washBackground
 
@@ -79,7 +81,12 @@ fun HistoryScreen(
         }
     }
     LaunchedEffect(history, ready) {
-        if (ready && vm.selecting) vm.retainVisible(history.mapTo(HashSet()) { it.id })
+        if (ready && vm.selecting) {
+            val visible = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                history.mapTo(HashSet()) { it.id }
+            }
+            vm.retainVisible(visible)
+        }
     }
     BackHandler(enabled = vm.selecting, onBack = vm::exitCompare)
     val leave = {
@@ -113,11 +120,11 @@ fun HistoryScreen(
             if (vm.failed) {
                 item { TextButton(onClick = vm::retry) { Text("读取失败，点此重试") } }
             } else if (!ready) {
-                item { Text("正在筛选…", color = MiPalette.Muted) }
+                item { Text("正在筛选…", color = palette.Muted) }
             } else if (history.isEmpty()) {
                 item {
                     Column(Modifier.padding(24.dp)) {
-                        Text(if (vm.query == HistoryQuery()) "还没有记录" else "没有符合筛选的记录", color = MiPalette.Muted)
+                        Text(if (vm.query == HistoryQuery()) "还没有记录" else "没有符合筛选的记录", color = palette.Muted)
                         if (vm.query != HistoryQuery()) {
                             TextButton(onClick = vm::resetQuery) { Text("清空筛选") }
                         }
@@ -128,15 +135,17 @@ fun HistoryScreen(
                 item {
                     val recent = history.take(40)
                     Column(Modifier.fillMaxWidth().floatCard().padding(18.dp)) {
-                        Text("最近 ${recent.size} 次称重", color = MiPalette.Muted, fontSize = 14.sp)
+                        Text("最近 ${recent.size} 次称重", color = palette.Muted, fontSize = 14.sp)
                         Text(
                             "${recent.minOf { it.weightKg }.digits(2)} – ${recent.maxOf { it.weightKg }.digits(2)} kg",
                             fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                         )
-                        WeightChart(recent, Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 5.dp).height(84.dp))
+                        var chart by rememberSaveable { mutableStateOf(true) }
+                        TextButton({ chart = !chart }) { Text(if (chart) "仅看下方文字明细" else "显示曲线") }
+                        if (chart) WeightChart(recent, Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 5.dp).height(84.dp))
                         Row {
-                            Text(recent.last().measuredAt.asDateTime(), Modifier.weight(1f), fontSize = 12.sp, color = MiPalette.Muted)
-                            Text(recent.first().measuredAt.asDateTime(), fontSize = 12.sp, color = MiPalette.Muted)
+                            Text(recent.last().measuredAt.asDateTime(), Modifier.weight(1f), fontSize = 12.sp, color = palette.Muted)
+                            Text(recent.first().measuredAt.asDateTime(), fontSize = 12.sp, color = palette.Muted)
                         }
                     }
                 }
@@ -193,13 +202,13 @@ internal fun ExportConsentDialog(vm: HistoryViewModel) {
                     if (vm.filteredExport) "筛选结果 ${exportCountLine(count)}" else exportCountLine(count),
                     fontSize = 16.sp,
                 )
-                Text(described.fields.joinToString("、"), Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Muted)
-                described.privacy?.let { Text(it, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = MiPalette.Ink) }
+                Text(described.fields.joinToString("、"), Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Muted)
+                described.privacy?.let { Text(it, Modifier.padding(top = 8.dp), fontSize = 14.sp, color = palette.Ink) }
                 Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.chooseScope(CsvScope.Summary) }, Modifier.height(48.dp)) {
+                TextButton(onClick = { vm.chooseScope(CsvScope.Summary) }, Modifier.heightIn(min = 48.dp)) {
                     Text(if (vm.exportScope == CsvScope.Summary) "摘要（当前）" else "改为摘要")
                 }
-                TextButton(onClick = { vm.chooseScope(CsvScope.Full) }, Modifier.height(48.dp)) {
+                TextButton(onClick = { vm.chooseScope(CsvScope.Full) }, Modifier.heightIn(min = 48.dp)) {
                     Text(if (vm.exportScope == CsvScope.Full) "完整记录（当前）" else "改为完整记录")
                 }
             }
@@ -258,7 +267,7 @@ private fun HistoryFilters(vm: HistoryViewModel) {
                     TextButton(onClick = { vm.toggleRequiredTag(tag) }, Modifier.semantics { this.selected = selected }) {
                         Text(
                             tag.label,
-                            color = if (selected) MiPalette.Selected else MiPalette.Muted,
+                            color = if (selected) palette.Selected else palette.Muted,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         )
                     }
@@ -306,7 +315,7 @@ private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick, Modifier.semantics { this.selected = selected }) {
         Text(
             label,
-            color = if (selected) MiPalette.Selected else MiPalette.Muted,
+            color = if (selected) palette.Selected else palette.Muted,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             fontSize = 14.sp,
         )
@@ -316,10 +325,13 @@ private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = Modifier) {
     val points = history.asReversed()
-    val color = MiPalette.Selected
+    val color = palette.Selected
     val min = points.minOf { it.weightKg }
     val max = points.maxOf { it.weightKg }
-    Canvas(modifier) {
+    val tones = palette
+    Canvas(modifier.semantics {
+        contentDescription = "最近${points.size}次称重，最低${Metric.Weight.spoken(min)}，最高${Metric.Weight.spoken(max)}，下方逐条列出"
+    }) {
         val span = (max - min).coerceAtLeast(0.4)
         val path = Path()
         points.forEachIndexed { index, item ->
@@ -331,7 +343,7 @@ private fun WeightChart(history: List<MeasurementEntity>, modifier: Modifier = M
         val last = points.last()
         val x = size.width
         val y = size.height - ((last.weightKg - min) / span * (size.height - 8f)).toFloat() - 4f
-        drawCircle(MiPalette.Apricot, radius = 4.dp.toPx(), center = Offset(x, y))
+        drawCircle(tones.Apricot, radius = 4.dp.toPx(), center = Offset(x, y))
     }
 }
 
@@ -343,7 +355,7 @@ private fun HistoryRow(
     onLongClick: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().semantics { this.selected = selected }.combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().semantics { this.selected = selected }.combinedClickable(onClick = onClick, onLongClickLabel = "选择记录进行对比", onLongClick = onLongClick).padding(horizontal = 4.dp),
     ) {
         Row(
             Modifier
@@ -352,7 +364,7 @@ private fun HistoryRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(item.measuredAt.asDateTime(), color = MiPalette.Ink, fontSize = 15.sp)
+                Text(item.measuredAt.asDateTime(), color = palette.Ink, fontSize = 15.sp)
                 Text(
                     item.measurementStatus(),
                     modifier = Modifier.padding(top = 2.dp),
@@ -364,7 +376,7 @@ private fun HistoryRow(
                 "${item.weightKg.digits(2)} kg",
                 fontSize = 19.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (selected) MiPalette.Selected else MiPalette.Ink,
+                color = if (selected) palette.Selected else palette.Ink,
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)

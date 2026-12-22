@@ -15,6 +15,15 @@ internal class RestoreJournal(private val dir: File) {
 
     // A second marker keeps a missing pending file from looking like a clean start.
     private val writing = File(dir, "writing")
+    private val cleanup = File(dir, "cleanup")
+
+    // While pending exists we must roll back. Once it is gone only local
+    // selection and reminder cleanup may be replayed, never the old database.
+    fun prepareCleanup() = writeAtomic(cleanup, PENDING_MARK.toByteArray(Charsets.UTF_8))
+
+    fun needsCleanup() = !Files.notExists(cleanup.toPath(), NOFOLLOW_LINKS)
+
+    fun finishCleanup() { Files.deleteIfExists(cleanup.toPath()) }
 
     fun inspect(): JournalStatus {
         val verified = runCatching {
@@ -33,7 +42,7 @@ internal class RestoreJournal(private val dir: File) {
     }
 
     fun publish(original: Archive, recalculateFlag: Boolean) {
-        check(!inspect().pending) { RECOVERY_BLOCKED_MESSAGE }
+        check(!inspect().pending && !needsCleanup()) { RECOVERY_BLOCKED_MESSAGE }
         dir.mkdirs()
         val bytes = ByteArrayOutputStream().also { ArchiveCodec.writeLocal(original, it) }.toByteArray()
         writeAtomic(backup, bytes)

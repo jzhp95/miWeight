@@ -34,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -65,15 +65,15 @@ fun ReportScreen(
         }
         when {
             window == null -> {
-            Text(vm.error ?: REPORT_DATE_INVALID, Modifier.padding(top = 12.dp), color = MiPalette.Ink, fontSize = 16.sp)
+            Text(vm.error ?: REPORT_DATE_INVALID, Modifier.padding(top = 12.dp), color = palette.Ink, fontSize = 16.sp)
             TextButton(onClick = onBack, Modifier.heightIn(min = 48.dp)) { Text("返回") }
             }
             vm.failed -> {
-                Text(vm.error ?: REPORT_READ_FAILED, Modifier.padding(top = 12.dp), color = MiPalette.Ink, fontSize = 16.sp)
+                Text(vm.error ?: REPORT_READ_FAILED, Modifier.padding(top = 12.dp), color = palette.Ink, fontSize = 16.sp)
                 TextButton(onClick = { vm.retry() }, Modifier.heightIn(min = 48.dp)) { Text("重试") }
             }
             bundle == null -> {
-                Text(REPORT_LOADING, Modifier.padding(top = 12.dp), color = MiPalette.Muted, fontSize = 16.sp)
+                Text(REPORT_LOADING, Modifier.padding(top = 12.dp), color = palette.Muted, fontSize = 16.sp)
             }
             else -> {
             val report = bundle.reports.getValue(metric)
@@ -82,7 +82,7 @@ fun ReportScreen(
                 window.start.asBirthday() + " – " + window.through.asBirthday() + (label?.let { " · $it" } ?: ""),
                 Modifier.padding(top = 8.dp), fontSize = 16.sp,
             )
-            Text(DAY_BASIS, color = MiPalette.Muted, fontSize = 13.sp)
+            Text(DAY_BASIS, color = palette.Muted, fontSize = 13.sp)
             Text(periodSampleLine(report), Modifier.padding(top = 12.dp), fontSize = 16.sp)
             Text(
                 report.dayAverage?.let { "${it.roundedPlain(metric.decimals)} ${metric.unit}" } ?: "—",
@@ -91,20 +91,20 @@ fun ReportScreen(
             Text(comparisonLine(report), fontSize = 16.sp)
             Text(
                 "对照期 ${report.comparison.start.asBirthday()} – ${report.comparison.through.asBirthday()}",
-                color = MiPalette.Muted, fontSize = 13.sp,
+                color = palette.Muted, fontSize = 13.sp,
             )
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 SummaryValue("最高", report.high?.roundedPlain(metric.decimals))
                 SummaryValue("最低", report.low?.roundedPlain(metric.decimals))
                 SummaryValue("日均", report.dayAverage?.roundedPlain(metric.decimals))
             }
             val series = bundle.series.getValue(metric)
             if (series.points.isEmpty()) {
-                Text(missingMetricCaption(metric), Modifier.padding(vertical = 24.dp), color = MiPalette.Muted)
+                Text(missingMetricCaption(metric), Modifier.padding(vertical = 24.dp), color = palette.Muted)
             } else {
-                DailyCurve(series.points) { vm.openDay(it) }
-                Text(LEGEND_DAILY, color = MiPalette.Muted, fontSize = 13.sp)
-                Text(LEGEND_SMOOTH, color = MiPalette.Muted, fontSize = 13.sp)
+                DailyCurve(series.points, metric) { vm.openDay(it) }
+                Text(LEGEND_DAILY, color = palette.Muted, fontSize = 13.sp)
+                Text(LEGEND_SMOOTH, color = palette.Muted, fontSize = 13.sp)
             }
             Text("其他指标", Modifier.padding(top = 16.dp), fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Metric.entries.filter { it != metric }.forEach { other ->
@@ -116,7 +116,7 @@ fun ReportScreen(
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(other.title, Modifier.weight(1f))
-                    Text(value, color = if (otherReport.validCount == 0) MiPalette.Muted else MiPalette.Ink)
+                    Text(value, color = if (otherReport.validCount == 0) palette.Muted else palette.Ink)
                 }
             }
             TextButton(
@@ -162,16 +162,25 @@ fun ReportScreen(
                 confirmButton = { TextButton(onClick = { vm.closeDetails() }) { Text("关闭") } },
             )
         } else {
-            val shown = participating(bundle.rows, date, metric, null, bundle.now, bundle.zone)
+            val request = remember(bundle, date, metric) { Any() }
+            val shown by androidx.compose.runtime.key(request) {
+                androidx.compose.runtime.produceState<List<com.miweight.data.MeasurementEntity>?>(null) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        participating(bundle.rows, date, metric, null, bundle.now, bundle.zone)
+                    }
+                }
+            }
             AlertDialog(
                 onDismissRequest = { vm.select(null) },
                 title = { Text(date.asBirthday() + " · 参与日均的记录", fontSize = 18.sp) },
                 text = {
-                    if (shown.isEmpty()) {
-                        Text(missingMetricCaption(metric), color = MiPalette.Muted)
+                    val records = shown
+                    if (records == null) Text("正在读取…")
+                    else if (records.isEmpty()) {
+                        Text(missingMetricCaption(metric), color = palette.Muted)
                     } else {
                         LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                            items(shown, key = { it.id }) { row ->
+                            items(records, key = { it.id }) { row ->
                                 Row(Modifier.fillMaxWidth().clickable {
                                     onRecord(row.id)
                                 }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

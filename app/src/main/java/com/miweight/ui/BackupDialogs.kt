@@ -19,7 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.miweight.data.validatePassword
-import com.miweight.ui.theme.MiPalette
+import com.miweight.ui.theme.palette
 
 @Composable
 private fun PasswordField(label: String, field: TextFieldState, enabled: Boolean) {
@@ -29,9 +29,9 @@ private fun PasswordField(label: String, field: TextFieldState, enabled: Boolean
         enabled = enabled,
         textObfuscationMode = TextObfuscationMode.Hidden,
         inputTransformation = InputTransformation.maxLength(256),
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MiPalette.Ink),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.Ink),
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = label }
-            .border(1.dp, MiPalette.Muted, MaterialTheme.shapes.small).padding(14.dp),
+            .border(1.dp, palette.Muted, MaterialTheme.shapes.small).padding(14.dp),
     )
 }
 
@@ -73,7 +73,7 @@ internal fun PasswordDialog(prompt: PasswordRequest, vm: DataViewModel) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
                     Text("正在处理备份，请保持应用在前台。")
                 }
-                (error ?: vm.message)?.let { Text(it, color = MiPalette.Obese) }
+                (error ?: vm.message)?.let { Text(it, color = palette.Obese) }
             }
         },
         confirmButton = {
@@ -117,7 +117,7 @@ internal fun CheckDialog(check: BackupResult.Checked, dismiss: () -> Unit) {
                 Text("体重目标 ${check.goalCount} 个")
                 Text(if (check.restorable) "文件和容量检查通过，可用于恢复。实际写入仍需足够空间。"
                     else "记录数量或容量超限，无法完整恢复。")
-                Text("本次仅检查文件，未写入本机记录。", color = MiPalette.Muted)
+                Text("本次仅检查文件，未写入本机记录。", color = palette.Muted)
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("完成") } },
